@@ -2,11 +2,13 @@ package it.studio2.ai
 
 import it.studio2.data.db.ProviderEntity
 import it.studio2.net.Http
+import it.studio2.net.readResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -54,9 +56,9 @@ class AiClient(
             )
         }
         var lastError: Exception? = null
-        val drained = getDrainedKeys(provider.id)
         for (attempt in 1..3) {
-            val key = nextKey(provider, drained)
+            ensureActive()
+            val key = nextKey(keys, getDrainedKeys(provider.id))
             try {
                 val result = if (endpoint.contains("googleapis") || endpoint.contains("google")) {
                     callGemini(provider, prompt, key, temperature)
@@ -66,7 +68,10 @@ class AiClient(
                 // La chiave ha funzionato: la "ricarica" (azzerra il cooldown).
                 markKeyHealthy(provider.id, key)
                 return@withContext result
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                ensureActive()
                 lastError = e
                 // Quota/rate-limit esaurita: "scarica" la chiave (cooldown) e passa alla successiva.
                 if (isQuotaError(e)) {
@@ -77,19 +82,11 @@ class AiClient(
         throw AiException("Chiamata AI fallita dopo 3 tentativi: ${lastError?.message}")
     }
 
-    private fun nextKey(provider: ProviderEntity, drained: Set<String>): String {
-        val keys = parseKeys(provider.apiKeys)
-        if (keys.isEmpty()) {
-            // Proxy locale openai-oauth non usato qui, ma teniamo il placeholder
-            val ep = (provider.endpoint ?: "").lowercase()
-            if (ep.contains("openai-oauth") || ep.contains(":10531")) return "local"
-            throw AiException("Provider '${provider.name}' senza chiavi API configurate.")
-        }
-        // Salta le chiavi in cooldown (scariche); se sono tutte scariche, usa comunque la rotazione.
-        val pool = if (drained.isNotEmpty()) keys.filter { it !in drained } else keys
-        val usable = if (pool.isNotEmpty()) pool else keys
-        val idx = keyIndex.getAndIncrement() % usable.size
-        return usable[idx]
+    private fun nextKey(keys: List<String>, drained: Set<String>): String {
+        if (keys.isEmpty()) return "local" // proxy OAuth
+        val usable = keys.filterNot { it in drained }
+        if (usable.isEmpty()) throw AiException("Limite raggiunto per tutte le chiavi API. Riprova tra poco.")
+        return usable[Math.floorMod(keyIndex.getAndIncrement(), usable.size)]
     }
 
     /** True se l'errore indica quota/rate-limit esaurita (chiave da "scaricare"). */
@@ -115,9 +112,9 @@ class AiClient(
         }
     }
 
-    private fun callGemini(provider: ProviderEntity, prompt: String, key: String, temperature: Double): String {
+    private suspend fun callGemini(provider: ProviderEntity, prompt: String, key: String, temperature: Double): String {
         val model = provider.model.ifBlank { "gemini-2.0-flash" }
-        val url = "${provider.endpoint.trimEnd('/')}/models/$model:generateContent?key=$key"
+        val url = "${provider.endpoint.trimEnd('/')}/models/$model:generateContent"
         val body = buildJsonObject {
             put("contents", JsonArray(listOf(buildJsonObject {
                 put("parts", JsonArray(listOf(buildJsonObject { put("text", prompt) })))
@@ -126,28 +123,28 @@ class AiClient(
                 put("temperature", temperature)
             })
         }
-        val resp = http.newCall(
+        return http.newCall(
             Request.Builder()
                 .url(url)
+                .header("x-goog-api-key", key)
                 .post(body.toString().toRequestBody("application/json".toMediaType()))
                 .build()
-        ).execute()
-        resp.use { r ->
+        ).readResponse { r ->
             if (!r.isSuccessful) {
                 val code = r.code
                 val body = r.body?.string()?.lowercase() ?: ""
                 throw AiException(httpErrorMessage(code, body))
             }
-            val root = json.parseToJsonElement(r.body!!.string()).jsonObject
-            val candidates = root["candidates"]?.jsonArray ?: return@use throw AiException("Gemini: nessun candidate")
+            val root = json.parseToJsonElement(r.body?.string() ?: throw AiException("Risposta vuota")).jsonObject
+            val candidates = root["candidates"]?.jsonArray ?: throw AiException("Gemini: nessun candidate")
             if (candidates.isEmpty()) throw AiException("Gemini: risposta vuota")
             val text = candidates[0].jsonObject["content"]?.jsonObject?.get("parts")
                 ?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
-            return text ?: throw AiException("Gemini: testo non trovato")
+            text ?: throw AiException("Gemini: testo non trovato")
         }
     }
 
-    private fun callOpenAiCompatible(provider: ProviderEntity, prompt: String, key: String, temperature: Double): String {
+    private suspend fun callOpenAiCompatible(provider: ProviderEntity, prompt: String, key: String, temperature: Double): String {
         val endpoint = provider.endpoint.trimEnd('/')
         val model = provider.model.ifBlank { "gpt-3.5-turbo" }
         val url = "$endpoint/chat/completions"
@@ -164,17 +161,16 @@ class AiClient(
             .header("Authorization", "Bearer $key")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        val resp = http.newCall(request).execute()
-        resp.use { r ->
+        return http.newCall(request).readResponse { r ->
             if (!r.isSuccessful) {
                 val code = r.code
                 val body = r.body?.string()?.lowercase() ?: ""
                 throw AiException(httpErrorMessage(code, body))
             }
-            val root = json.parseToJsonElement(r.body!!.string()).jsonObject
+            val root = json.parseToJsonElement(r.body?.string() ?: throw AiException("Risposta vuota")).jsonObject
             val content = root["choices"]?.jsonArray?.firstOrNull()
                 ?.jsonObject?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.content
-            return content ?: throw AiException("API: contenuto non trovato")
+            content ?: throw AiException("API: contenuto non trovato")
         }
     }
 

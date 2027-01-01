@@ -1,31 +1,40 @@
 package it.studio2.data
 
 import android.content.Context
-import android.util.Base64
 import androidx.room.withTransaction
-import it.studio2.data.db.ApiKeyStateEntity
 import it.studio2.data.db.AppDatabase
 import it.studio2.data.db.ChapterEntity
 import it.studio2.data.db.FlashcardAttemptEntity
 import it.studio2.data.db.FlashcardEntity
 import it.studio2.data.db.PdfEntity
+import it.studio2.data.db.PdfHistoryMigration
 import it.studio2.data.db.ProviderEntity
 import it.studio2.data.db.ResolvedConceptEntity
 import it.studio2.data.db.SessionEntity
 import it.studio2.data.db.SettingEntity
 import it.studio2.data.db.StudiedRangeEntity
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.Base64
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
-/**
- * Backup / ripristino dell'intero database e dei file PDF in un singolo file JSON.
- * (Piano §5.6 — export/import per backup e trasferimento dispositivo.)
- */
+/** ZIP con manifest e PDF separati. Accetta anche i precedenti backup JSON. */
+@OptIn(ExperimentalSerializationApi::class)
 class BackupRepository(
     private val context: Context,
     private val db: AppDatabase,
@@ -52,31 +61,20 @@ class BackupRepository(
         val flashcardAttempts: List<FlashcardAttemptEntity> = emptyList(),
         val resolvedConcepts: List<ResolvedConceptEntity> = emptyList(),
         val settings: List<SettingEntity> = emptyList(),
-        val apiKeyStates: List<ApiKeyStateEntity> = emptyList(),
     )
 
-    private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
-
+    private val json = Json { ignoreUnknownKeys = true }
     private val pdfsDir get() = File(context.filesDir, "pdfs")
+    private val lock = Mutex()
 
-    suspend fun export(): String = withContext(Dispatchers.IO) {
-        val pdfs = db.pdfDao().getAll()
-        val backup = Backup(
+    private suspend fun snapshot() = db.withTransaction {
+        Backup(
+            version = 3,
             exportedAt = java.time.Instant.now().toString(),
-            pdfs = pdfs,
-            pdfFiles = pdfs.mapNotNull { pdf ->
-                val file = pdf.fileUri?.let(::File)?.takeIf { it.isFile } ?: return@mapNotNull null
-                BackupPdfFile(
-                    pdfId = pdf.id,
-                    fileName = file.name,
-                    dataBase64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP),
-                )
-            },
+            pdfs = db.pdfDao().getAll(),
             sessions = db.sessionDao().getAll(),
             chapters = db.chapterDao().getAll(),
             studiedRanges = db.studiedRangeDao().getAll(),
-            // Le chiavi vengono decifrate in modo che il JSON resti portabile
-            // su un altro dispositivo (la chiave Keystore è device-specific).
             providers = db.providerDao().getAll().map {
                 it.copy(apiKeys = SecretCipher.decryptOrPlain(it.apiKeys))
             },
@@ -86,95 +84,149 @@ class BackupRepository(
             settings = db.settingDao().getAll().map {
                 if (it.key == "groq_api_key") it.copy(value = SecretCipher.decryptOrPlain(it.value)) else it
             },
-            apiKeyStates = db.apiKeyStateDao().getAll(),
         )
-        json.encodeToString(backup)
     }
 
-    suspend fun import(jsonText: String) = withContext(Dispatchers.IO) {
-        val backup = json.decodeFromString<Backup>(jsonText)
-
-        // I file vengono prima scritti in una cartella di staging: se la decodifica
-        // o la transazione falliscono, i dati e i PDF esistenti restano intatti.
-        val stagingDir = File(context.filesDir, "pdfs_import_staging")
-        if (stagingDir.exists()) stagingDir.deleteRecursively()
-        stagingDir.mkdirs()
-
-        var transactionDone = false
-        try {
-            val restoredNames = mutableMapOf<String, String>()
-            backup.pdfFiles.forEach { pdfFile ->
-                val safeName = File(pdfFile.fileName).name.ifBlank {
-                    "${pdfFile.pdfId}-document.pdf"
-                }
-                val bytes = Base64.decode(pdfFile.dataBase64, Base64.DEFAULT)
-                File(stagingDir, safeName).writeBytes(bytes)
-                restoredNames[pdfFile.pdfId] = safeName
-            }
-
-            db.withTransaction {
-                // Svuota tutte le tabelle (prima le dipendenti, per evitare vincoli).
-                db.flashcardDao().deleteAllAttempts()
-                db.flashcardDao().deleteAll()
-                db.studiedRangeDao().deleteAll()
-                db.resolvedConceptDao().deleteAll()
-                db.sessionDao().deleteAll()
-                db.chapterDao().deleteAll()
-                db.pdfDao().getAll().forEach { db.pdfDao().deleteById(it.id) }
-                db.providerDao().getAll().forEach { db.providerDao().deleteById(it.id) }
-                db.apiKeyStateDao().deleteAll()
-                db.settingDao().deleteAll()
-
-                // Reinserisce (ricifrando i segreti sul dispositivo corrente).
-                backup.pdfs.forEach { pdf ->
-                    val restoredName = restoredNames[pdf.id]
-                    val fileUri = when {
-                        restoredName != null -> File(pdfsDir, restoredName).absolutePath
-                        // Backup precedente senza file: mantiene il percorso solo se esiste ancora.
-                        else -> pdf.fileUri?.takeIf { File(it).isFile }
+    suspend fun export(output: OutputStream) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val backup = snapshot()
+            val files = backup.pdfs.map { pdf -> pdf.fileUri?.let(::File) }
+            val manifest = backup.copy(pdfs = backup.pdfs.mapIndexed { index, pdf ->
+                pdf.copy(fileUri = files[index]?.let { "pdfs/$index.pdf" })
+            })
+            ZipOutputStream(output.buffered()).use { zip ->
+                zip.putNextEntry(ZipEntry("studio.json"))
+                json.encodeToStream(manifest, zip)
+                zip.closeEntry()
+                files.forEachIndexed { index, file ->
+                    if (file != null) {
+                        check(file.parentFile == pdfsDir && file.isFile && file.length() > 0) { "PDF mancante: ${backup.pdfs[index].name}" }
+                        zip.putNextEntry(ZipEntry("pdfs/$index.pdf"))
+                        file.inputStream().use { it.copyChecked(zip) }
+                        zip.closeEntry()
                     }
-                    db.pdfDao().upsert(pdf.copy(fileUri = fileUri))
                 }
-                backup.sessions.forEach { db.sessionDao().insert(it) }
-                backup.chapters.forEach { db.chapterDao().upsertAll(listOf(it)) }
-                backup.studiedRanges.forEach { db.studiedRangeDao().upsert(it) }
-                backup.providers.forEach {
-                    db.providerDao().upsert(it.copy(apiKeys = SecretCipher.encrypt(it.apiKeys) ?: it.apiKeys))
-                }
-                backup.flashcards.forEach { db.flashcardDao().insert(it) }
-                backup.flashcardAttempts.forEach { db.flashcardDao().insertAttempt(it) }
-                backup.resolvedConcepts.forEach { db.resolvedConceptDao().insert(it) }
-                backup.settings.forEach {
-                    db.settingDao().save(
-                        if (it.key == "groq_api_key") it.copy(value = SecretCipher.encrypt(it.value) ?: it.value) else it
-                    )
-                }
-                backup.apiKeyStates.forEach { db.apiKeyStateDao().upsert(it) }
             }
-            transactionDone = true
-
-            // Transazione riuscita: sostituisce i file PDF nella cartella definitiva.
-            val keptNames = backup.pdfs.mapNotNull { pdf ->
-                if (pdf.id in restoredNames) return@mapNotNull null
-                pdf.fileUri?.let(::File)
-                    ?.takeIf { it.isFile && it.parentFile?.canonicalPath == pdfsDir.canonicalPath }
-                    ?.name
-            }.toSet()
-            pdfsDir.mkdirs()
-            pdfsDir.listFiles()?.forEach { file ->
-                if (file.name !in keptNames) file.delete()
-            }
-            stagingDir.listFiles()?.forEach { file ->
-                val target = File(pdfsDir, file.name)
-                if (target.exists()) target.delete()
-                file.renameTo(target)
-            }
-            stagingDir.deleteRecursively()
-        } finally {
-            // Se la transazione non è partita/è fallita, i vecchi PDF sono ancora al
-            // loro posto e lo staging si può eliminare. Se è già stata confermata,
-            // lo staging resta solo in caso di errore nello spostamento dei file.
-            if (!transactionDone) stagingDir.deleteRecursively()
         }
+    }
+
+    private suspend fun InputStream.copyChecked(output: OutputStream) {
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val count = read(buffer)
+            if (count < 0) break
+            output.write(buffer, 0, count)
+        }
+    }
+
+    suspend fun import(input: InputStream) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val files = mutableMapOf<String, File>()
+            var committed = false
+            try {
+                check(pdfsDir.isDirectory || pdfsDir.mkdirs()) { "Cartella PDF non scrivibile" }
+                val stream = input.buffered()
+                stream.mark(1)
+                val zipped = stream.read() == 'P'.code
+                stream.reset()
+                val backup = if (zipped) readZip(stream, files) else readLegacy(stream, files)
+                require(backup.pdfs.map { it.id }.distinct().size == backup.pdfs.size) { "ID PDF duplicati" }
+                currentCoroutineContext().ensureActive()
+                // Da qui fino al commit e alla pulizia nessuna cancellazione può eliminare file già in uso.
+                withContext(NonCancellable) {
+                    val obsolete = db.withTransaction {
+                        val old = db.pdfDao().getAll().associate { it.id to it.fileUri?.let(::File) }
+                        val pdfs = backup.pdfs.map { pdf ->
+                            val file = files[pdf.id] ?: old[pdf.id]?.takeIf {
+                                !zipped && it.parentFile == pdfsDir && it.isFile
+                            }
+                            pdf.copy(fileUri = file?.absolutePath)
+                        }
+                        restore(backup, pdfs)
+                        old.values.filterNotNull().toSet() - pdfs.mapNotNull { it.fileUri?.let(::File) }.toSet()
+                    }
+                    committed = true
+                    obsolete.filter { it.parentFile == pdfsDir }.forEach { it.delete() }
+                }
+            } finally {
+                if (!committed) files.values.forEach { it.delete() }
+            }
+        }
+    }
+
+    private suspend fun readZip(input: InputStream, files: MutableMap<String, File>): Backup {
+        ZipInputStream(input).use { zip ->
+            require(zip.nextEntry?.name == "studio.json") { "Archivio Studio non valido" }
+            val backup = json.decodeFromStream<Backup>(zip)
+            require(backup.version == 3 && backup.exportedAt.isNotBlank()) { "Versione backup non valida" }
+            backup.pdfs.forEachIndexed { index, pdf ->
+                if (pdf.fileUri != null) {
+                    require(pdf.fileUri == "pdfs/$index.pdf" && zip.nextEntry?.name == pdf.fileUri) {
+                        "PDF mancante nel backup: ${pdf.name}"
+                    }
+                    saveFile(pdf.id, zip, files)
+                }
+            }
+            require(zip.nextEntry == null) { "Contenuto inatteso nel backup" }
+            return backup
+        }
+    }
+
+    private suspend fun readLegacy(input: InputStream, files: MutableMap<String, File>): Backup {
+        val backup = json.decodeFromStream<Backup>(input)
+        require(backup.version in 1..2 && (backup.exportedAt.isNotBlank() || backup.pdfs.isNotEmpty())) {
+            "Backup JSON non valido"
+        }
+        val ids = backup.pdfs.map { it.id }.toSet()
+        for (pdf in backup.pdfFiles) {
+            require(pdf.pdfId in ids) { "PDF sconosciuto nel backup" }
+            Base64.getDecoder().wrap(pdf.dataBase64.byteInputStream()).use { saveFile(pdf.pdfId, it, files) }
+        }
+        return backup
+    }
+
+    // File nuovi, già nella destinazione finale. I percorsi del backup non vengono mai aperti.
+    private suspend fun saveFile(id: String, input: InputStream, files: MutableMap<String, File>) {
+        require(id !in files) { "File PDF duplicato" }
+        val file = File.createTempFile("restored-", ".pdf", pdfsDir)
+        files[id] = file
+        file.outputStream().use { input.copyChecked(it) }
+        require(file.length() > 0) { "PDF vuoto nel backup" }
+    }
+
+    private suspend fun restore(backup: Backup, pdfs: List<PdfEntity>) {
+        // Svuota tutte le tabelle (prima le dipendenti, per evitare vincoli).
+        db.flashcardDao().deleteAllAttempts()
+        db.flashcardDao().deleteAll()
+        db.studiedRangeDao().deleteAll()
+        db.resolvedConceptDao().deleteAll()
+        db.sessionDao().deleteAll()
+        db.chapterDao().deleteAll()
+        db.pdfDao().getAll().forEach { db.pdfDao().deleteById(it.id) }
+        db.providerDao().getAll().forEach { db.providerDao().deleteById(it.id) }
+        db.settingDao().deleteAll()
+
+        // Reinserisce (ricifrando i segreti sul dispositivo corrente).
+        pdfs.forEach { db.pdfDao().upsert(it) }
+        backup.sessions.forEach { db.sessionDao().insert(it) }
+        backup.chapters.forEach { db.chapterDao().upsertAll(listOf(it)) }
+        backup.studiedRanges.forEach { db.studiedRangeDao().upsert(it) }
+        val selected = backup.providers.firstOrNull { it.isSelected == 1 }
+        backup.providers.forEach { provider ->
+            db.providerDao().upsert(provider.copy(
+                apiKeys = SecretCipher.encrypt(provider.apiKeys),
+                isSelected = if (provider.id == selected?.id) 1 else 0,
+            ))
+        }
+        backup.flashcards.forEach { db.flashcardDao().insert(it) }
+        backup.flashcardAttempts.forEach { db.flashcardDao().insertAttempt(it) }
+        backup.resolvedConcepts.forEach { db.resolvedConceptDao().insert(it) }
+        backup.settings.forEach {
+            db.settingDao().save(
+                if (it.key == "groq_api_key") it.copy(value = SecretCipher.encrypt(it.value)) else it
+            )
+        }
+        if (backup.version < 3) PdfHistoryMigration.linkLegacyHistory(db.openHelper.writableDatabase)
     }
 }

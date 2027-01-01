@@ -18,9 +18,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FlashcardAttemptEntity::class,
         ResolvedConceptEntity::class,
         SettingEntity::class,
-        ApiKeyStateEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -33,7 +32,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun flashcardDao(): FlashcardDao
     abstract fun resolvedConceptDao(): ResolvedConceptDao
     abstract fun settingDao(): SettingDao
-    abstract fun apiKeyStateDao(): ApiKeyStateDao
 
     companion object {
         @Volatile
@@ -70,7 +68,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "studio2.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, PdfHistoryMigration)
                     .build()
                     .also { INSTANCE = it }
             }

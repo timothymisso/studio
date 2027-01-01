@@ -123,7 +123,6 @@ fun StudyScreen(vm: AppViewModel) {
             onImport = { uri, name -> vm.importPdf(uri, name) },
             onOpen = { pdf ->
                 vm.selectPdf(pdf)
-                vm.refreshSessions(pdf.name)
             },
             onDelete = { pdf -> vm.deletePdf(pdf) },
         )
@@ -332,7 +331,8 @@ private fun PdfCard(pdf: PdfEntity, onOpen: () -> Unit, onDelete: () -> Unit) {
 
 @Composable
 private fun GuideScreen(vm: AppViewModel, pdf: PdfEntity) {
-    val sessions by vm.sessions.collectAsStateWithLifecycle()
+    val history by vm.sessions.collectAsStateWithLifecycle()
+    val sessions = history.filter { it.session.pdfId == pdf.id }
     val recallResult by vm.recallResult.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     var showRecall by remember { mutableStateOf(false) }
@@ -341,8 +341,9 @@ private fun GuideScreen(vm: AppViewModel, pdf: PdfEntity) {
     var topic by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(pdf.id) {
-        vm.refreshChapters(pdf.name)
-        vm.refreshResolved(pdf.name)
+        vm.refreshSessions(pdf.id)
+        vm.refreshChapters(pdf.id)
+        vm.refreshResolved(pdf.id)
     }
 
     // Tasto/gesto indietro di sistema: gestisce lo stack interno
@@ -391,7 +392,8 @@ private fun GuideContent(
     val heatmap = remember(sessions) {
         vm.containerRef.study.getHeatmap(pdf.totalPages, sessions.map { it.session })
     }
-    val chapters by vm.chapters.collectAsStateWithLifecycle()
+    val allChapters by vm.chapters.collectAsStateWithLifecycle()
+    val chapters = allChapters.filter { it.pdfId == pdf.id }
     val resolved by vm.resolvedConcepts.collectAsStateWithLifecycle()
     val activeWeakPoints = remember(weakPoints, resolved) {
         weakPoints.filter { it.concept.lowercase() !in resolved }
@@ -556,7 +558,7 @@ private fun GuideContent(
                                     if (!collapsed) {
                                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                             group.points.take(6).forEach { wp ->
-                                                WeakPointCard(wp, pdf.name, vm)
+                                                WeakPointCard(wp, pdf, vm)
                                             }
                                             if (group.points.size > 6) {
                                                 Text("…e altri ${group.points.size - 6}", style = MaterialTheme.typography.bodySmall, color = LocalStudioColors.current.textLo)
@@ -598,7 +600,7 @@ private fun GuideContent(
                                             colors = ButtonDefaults.buttonColors(containerColor = LocalStudioColors.current.primary),
                                             shape = RoundedCornerShape(10.dp),
                                         ) { Text("Studia", fontSize = 12.sp) }
-                                        IconButton(onClick = { vm.deleteChapter(ch.id, pdf.name) }) {
+                                        IconButton(onClick = { vm.deleteChapter(ch.id, pdf.id) }) {
                                             Icon(Icons.Filled.Delete, contentDescription = "Elimina capitolo", tint = LocalStudioColors.current.textLo)
                                         }
                                     }
@@ -630,7 +632,7 @@ private fun GuideContent(
                                     val to = chapterTo.toIntOrNull()
                                     if (chapterName.isNotBlank() && from != null && to != null && from <= to) {
                                         vm.saveChapters(
-                                            pdf.name,
+                                            pdf,
                                             chapters.map { Triple(it.name, it.fromPage, it.toPage) } +
                                             Triple(chapterName.trim(), from, to),
                                         )
@@ -681,7 +683,7 @@ private fun GuideContent(
 }
 
 @Composable
-private fun WeakPointCard(wp: StudyRepository.WeakPoint, pdfName: String, vm: AppViewModel) {
+private fun WeakPointCard(wp: StudyRepository.WeakPoint, pdf: PdfEntity, vm: AppViewModel) {
     val isInaccurate = wp.type == "inaccurate"
     val color = if (isInaccurate) LocalStudioColors.current.error else LocalStudioColors.current.warning
     StudioCard(Modifier.fillMaxWidth()) {
@@ -700,7 +702,7 @@ private fun WeakPointCard(wp: StudyRepository.WeakPoint, pdfName: String, vm: Ap
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(
-                    onClick = { vm.resolveConcept(pdfName, wp.concept) },
+                    onClick = { vm.resolveConcept(pdf, wp.concept) },
                     colors = ButtonDefaults.textButtonColors(contentColor = LocalStudioColors.current.success),
                 ) {
                     Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1015,15 +1017,16 @@ private fun FlashcardsScreen(
 ) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val flashcards by vm.flashcards.collectAsStateWithLifecycle()
+    val cards by vm.flashcards.collectAsStateWithLifecycle()
+    val flashcards = cards.filter { it.pdfId == pdf.id }
     val generating by vm.generatingFlashcards.collectAsStateWithLifecycle()
     var idx by remember { mutableStateOf(0) }
     var typedAnswer by remember { mutableStateOf("") }
     var checked by remember { mutableStateOf<Boolean?>(null) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
-        vm.loadFlashcards(pdf.name)
+    LaunchedEffect(pdf.id) {
+        vm.loadFlashcards(pdf.id)
     }
 
     val card = flashcards.getOrNull(idx)

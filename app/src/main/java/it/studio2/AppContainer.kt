@@ -40,8 +40,7 @@ class AppContainer(context: Context) {
      * Stato di cooldown delle API key in memoria (apiKey -> cooldownUntil ms).
      * Prima questo stato faceva round-trip su Room a ogni chiamata AI/retry;
      * ora vive in memoria: il cooldown (60s) è uno stato effimero che non deve
-     * sopravvivere al processo. La tabella `api_key_states` resta solo per
-     * backup/import (BackupRepository).
+     * sopravvivere al processo.
      */
     private val keyCooldowns = ConcurrentHashMap<String, Long>()
 

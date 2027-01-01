@@ -1,5 +1,6 @@
 package it.studio2.ai
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -41,6 +42,8 @@ object Flashcards {
                     try {
                         val card = generateSingle(client, item.concept, excerpts, pdfName, item.type)
                         item to card
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         // Fallback: flashcard generica SENZA rivelare il testo originale.
                         // (Il testo completo non deve diventare la "risposta".)

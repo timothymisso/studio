@@ -17,18 +17,9 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# ── PDFBox (pdfbox-android) ───────────────────────────────────────────────
-# Usa riflessione/ServiceLoader internamente: non strippare le classi.
--keep class org.apache.pdfbox.** { *; }
--keep class com.tom_roush.** { *; }
--dontwarn org.apache.pdfbox.**
--dontwarn com.tom_roush.**
-
 # ── OkHttp / Okio ──────────────────────────────────────────────────────────
 -dontwarn okhttp3.**
 -dontwarn okio.**
--keep class okhttp3.** { *; }
--keep class okio.** { *; }
 
 # ── Coroutines (segnature di debug; nessuna classe da tenere obbligatoria) ──
 -dontwarn kotlinx.coroutines.**

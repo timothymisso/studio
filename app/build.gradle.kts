@@ -41,8 +41,7 @@ android {
     buildTypes {
         release {
             // R8: code shrinking + resource shrinking riducono dimensione APK e
-            // tempo di avvio. Le keep rules per kotlinx.serialization, PDFBox,
-            // OkHttp e Media3 sono in proguard-rules.pro.
+            // tempo di avvio. Le regole di conservazione sono in proguard-rules.pro.
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -117,14 +116,11 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     // PDF text extraction
-    implementation(libs.pdfbox.android)
+    implementation("io.legere:pdfiumandroid:1.0.29")
 
     // Audio playback (gTTS mp3 a 1.2x)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.common)
-
-    // Encrypted storage for API keys
-    implementation(libs.androidx.security.crypto)
 
     // Whisper locale sperimentale: ONNX Runtime + Qualcomm QNN (NPU) + FFT/mel
     implementation(libs.ortAndroid)
@@ -135,6 +131,8 @@ dependencies {
     runtimeOnly(libs.commonsMath3)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation(libs.mockwebserver)
     androidTestImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")

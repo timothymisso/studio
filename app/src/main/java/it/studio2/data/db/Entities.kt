@@ -2,6 +2,8 @@ package it.studio2.data.db
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
 
@@ -20,11 +22,18 @@ data class PdfEntity(
     val pages: String = "[]",
     val status: String = "processing",
     @ColumnInfo(name = "saved_at") val savedAt: String,
-    // Posizione del file PDF originale sul dispositivo (uri SAF persistito)
+    // Percorso della copia nello storage interno
     @ColumnInfo(name = "file_uri") val fileUri: String? = null,
 )
 
-@Entity(tableName = "sessions")
+@Entity(
+    tableName = "sessions",
+    foreignKeys = [ForeignKey(
+        entity = PdfEntity::class, parentColumns = ["id"], childColumns = ["pdf_id"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index("pdf_id")],
+)
 @Serializable
 data class SessionEntity(
     @PrimaryKey val id: String,
@@ -38,9 +47,17 @@ data class SessionEntity(
     val suggestions: String = "[]",
     @ColumnInfo(name = "weak_point_details") val weakPointDetails: String? = null,
     @ColumnInfo(name = "created_at") val createdAt: String,
+    @ColumnInfo(name = "pdf_id") val pdfId: String? = null,
 )
 
-@Entity(tableName = "chapters")
+@Entity(
+    tableName = "chapters",
+    foreignKeys = [ForeignKey(
+        entity = PdfEntity::class, parentColumns = ["id"], childColumns = ["pdf_id"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index("pdf_id")],
+)
 @Serializable
 data class ChapterEntity(
     @PrimaryKey val id: String,
@@ -48,9 +65,17 @@ data class ChapterEntity(
     val name: String,
     @ColumnInfo(name = "from_page") val fromPage: Int,
     @ColumnInfo(name = "to_page") val toPage: Int,
+    @ColumnInfo(name = "pdf_id") val pdfId: String? = null,
 )
 
-@Entity(tableName = "studied_ranges")
+@Entity(
+    tableName = "studied_ranges",
+    foreignKeys = [ForeignKey(
+        entity = PdfEntity::class, parentColumns = ["id"], childColumns = ["pdf_id"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index("pdf_id")],
+)
 @Serializable
 data class StudiedRangeEntity(
     @PrimaryKey val id: String,
@@ -58,6 +83,7 @@ data class StudiedRangeEntity(
     @ColumnInfo(name = "page_range") val pageRange: String,
     val score: Int = 0,
     @ColumnInfo(name = "studied_at") val studiedAt: String,
+    @ColumnInfo(name = "pdf_id") val pdfId: String? = null,
 )
 
 @Entity(tableName = "providers")
@@ -74,7 +100,14 @@ data class ProviderEntity(
     @ColumnInfo(name = "created_at") val createdAt: String,
 )
 
-@Entity(tableName = "flashcards")
+@Entity(
+    tableName = "flashcards",
+    foreignKeys = [ForeignKey(
+        entity = PdfEntity::class, parentColumns = ["id"], childColumns = ["pdf_id"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index("pdf_id")],
+)
 @Serializable
 data class FlashcardEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
@@ -87,6 +120,7 @@ data class FlashcardEntity(
     @ColumnInfo(name = "source_session_id") val sourceSessionId: String = "",
     @ColumnInfo(name = "weak_point_type") val weakPointType: String = "",
     @ColumnInfo(name = "created_at") val createdAt: String = "",
+    @ColumnInfo(name = "pdf_id") val pdfId: String? = null,
 )
 
 @Entity(tableName = "flashcard_attempts")
@@ -101,12 +135,20 @@ data class FlashcardAttemptEntity(
     @ColumnInfo(name = "created_at") val createdAt: String = "",
 )
 
-@Entity(tableName = "resolved_concepts")
+@Entity(
+    tableName = "resolved_concepts",
+    foreignKeys = [ForeignKey(
+        entity = PdfEntity::class, parentColumns = ["id"], childColumns = ["pdf_id"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index("pdf_id")],
+)
 @Serializable
 data class ResolvedConceptEntity(
     @ColumnInfo(name = "pdf_name") val pdfName: String,
     @ColumnInfo(name = "concept_key") val conceptKey: String,
     @ColumnInfo(name = "resolved_at") val resolvedAt: String = "",
+    @ColumnInfo(name = "pdf_id") val pdfId: String? = null,
 ) {
     @PrimaryKey(autoGenerate = true)
     var id: Int = 0
@@ -117,19 +159,4 @@ data class ResolvedConceptEntity(
 data class SettingEntity(
     @PrimaryKey val key: String,
     val value: String,
-)
-
-/**
- * Stato di "carica/scarica" di una API key: quando una chiamata fallisce per
- * quota/rate-limit, la chiave viene messa in cooldown (scarica) e saltata dalla
- * rotazione finché non scade il cooldown. Persistito per sopravvivere al riavvio.
- */
-@Entity(tableName = "api_key_states")
-@Serializable
-data class ApiKeyStateEntity(
-    @PrimaryKey val apiKey: String,
-    @ColumnInfo(name = "provider_id") val providerId: String,
-    @ColumnInfo(name = "drained") val drained: Boolean = false,
-    @ColumnInfo(name = "cooldown_until") val cooldownUntil: Long = 0,
-    @ColumnInfo(name = "failures") val failures: Int = 0,
 )

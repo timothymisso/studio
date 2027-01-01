@@ -1,5 +1,6 @@
 package it.studio2.data
 
+import androidx.room.withTransaction
 import it.studio2.ai.Prompts
 import it.studio2.data.db.AppDatabase
 import it.studio2.data.db.ProviderEntity
@@ -65,7 +66,7 @@ class SettingsRepository(private val db: AppDatabase) {
 
     suspend fun getGroqApiKey(): String = SecretCipher.decryptOrPlain(get("groq_api_key"))
 
-    suspend fun setGroqApiKey(key: String) = save("groq_api_key", SecretCipher.encrypt(key) ?: key)
+    suspend fun setGroqApiKey(key: String) = save("groq_api_key", SecretCipher.encrypt(key))
 
     suspend fun getGroqSttModel(): String = get("groq_stt_model", "auto")
 
@@ -140,21 +141,21 @@ class SettingsRepository(private val db: AppDatabase) {
             name = name,
             endpoint = endpoint,
             model = model,
-            apiKeys = SecretCipher.encrypt(rawKeys) ?: rawKeys,
+            apiKeys = SecretCipher.encrypt(rawKeys),
             isActive = 1,
             isSelected = if (isSelected) 1 else 0,
             createdAt = providerDao.getById(id ?: "")?.createdAt ?: java.time.Instant.now().toString(),
         )
-        providerDao.upsert(entity)
-        // Chiavi cambiate: azzera lo stato di carica/scarica associato a questo provider.
-        db.apiKeyStateDao().deleteForProvider(entity.id)
+        db.withTransaction {
+            if (isSelected) providerDao.clearSelection()
+            providerDao.upsert(entity)
+        }
         return entity.decryptKeys()
     }
 
-    suspend fun deleteProvider(id: String) {
+    suspend fun deleteProvider(id: String) = db.withTransaction {
         val sel = providerDao.getById(id)
         providerDao.deleteById(id)
-        db.apiKeyStateDao().deleteForProvider(id)
         if (sel?.isSelected == 1) {
             val rest = providerDao.getAll()
             if (rest.isNotEmpty()) {
@@ -163,14 +164,11 @@ class SettingsRepository(private val db: AppDatabase) {
         }
     }
 
-    suspend fun selectProvider(id: String) {
+    suspend fun selectProvider(id: String) = db.withTransaction {
+        if (providerDao.getById(id) == null) return@withTransaction
         providerDao.clearSelection()
         providerDao.select(id)
     }
-
-    // Nota: updateProvider salva l'entità così com'è (contratto storico, oggi non usato).
-    // Non cifra/decifra per evitare doppia cifratura se chi lo chiama passa un provider già decifrato.
-    suspend fun updateProvider(provider: ProviderEntity) = providerDao.upsert(provider)
 
     /** Decifra le api_keys di un provider (fallback sul valore in chiaro se non cifrato). */
     private fun ProviderEntity.decryptKeys(): ProviderEntity =

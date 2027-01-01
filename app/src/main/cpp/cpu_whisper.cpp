@@ -24,19 +24,21 @@ Java_it_studio2_audio_CpuWhisper_open(JNIEnv *env, jobject, jstring path) {
 extern "C" JNIEXPORT void JNICALL
 Java_it_studio2_audio_CpuWhisper_close(JNIEnv *, jobject, jlong handle) {
     auto *engine = reinterpret_cast<Engine *>(handle);
+    if (!engine) return;
     whisper_free(engine->context);
     delete engine;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_it_studio2_audio_CpuWhisper_setCancelled(JNIEnv *, jobject, jlong handle, jboolean cancelled) {
-    reinterpret_cast<Engine *>(handle)->cancelled.store(cancelled);
+    if (handle) reinterpret_cast<Engine *>(handle)->cancelled.store(cancelled);
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_it_studio2_audio_CpuWhisper_decode(JNIEnv *env, jobject, jlong handle, jshortArray pcm,
                                        jbyteArray prompt, jstring language, jint threads, jboolean preview) {
     auto *engine = reinterpret_cast<Engine *>(handle);
+    if (!engine) return nullptr;
     auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     if (preview) {
         // 50 encoder positions per second plus a margin for the last syllable.

@@ -298,6 +298,7 @@ fun SettingsScreen(vm: AppViewModel) {
                             )
                             Spacer(Modifier.height(6.dp))
                             LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                            OutlinedButton(onClick = { vm.cancelWhisperModelDownload(model) }) { Text("Annulla download") }
                         }
                         is WhisperModelStore.State.Extracting -> {
                             Text("Estrazione ONNX…", color = LocalStudioColors.current.textHi)
@@ -410,10 +411,10 @@ fun SettingsScreen(vm: AppViewModel) {
 
             // ── Backup ─────────────────────────────────────────────────────
             item {
-                SettingsSection(icon = Icons.Filled.Folder, title = "Backup", subtitle = "Esporta/importa dati in JSON") {
+                SettingsSection(icon = Icons.Filled.Folder, title = "Backup", subtitle = "Esporta in ZIP o importa da ZIP e JSON") {
                     val context = androidx.compose.ui.platform.LocalContext.current
                     val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-                        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")
+                        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")
                     ) { uri ->
                         if (uri != null) vm.exportBackup(uri, context.contentResolver)
                     }
@@ -423,14 +424,14 @@ fun SettingsScreen(vm: AppViewModel) {
                         if (uri != null) vm.importBackup(uri, context.contentResolver)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { exportLauncher.launch("studio2-backup.json") }, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f)) {
+                        OutlinedButton(onClick = { exportLauncher.launch("studio2-backup.zip") }, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f)) {
                             Text("Esporta")
                         }
-                        OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json")) }, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f)) {
+                        OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json", "application/zip", "application/x-zip-compressed")) }, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f)) {
                             Text("Importa")
                         }
                     }
-                    Text("Salva PDF, sessioni, flashcard, impostazioni e configurazione dei provider in JSON.", style = MaterialTheme.typography.bodySmall, color = LocalStudioColors.current.textMid)
+                    Text("Il backup contiene PDF, storico e chiavi API in chiaro. L’importazione sostituisce tutti i dati locali.", style = MaterialTheme.typography.bodySmall, color = LocalStudioColors.current.textMid)
                 }
             }
 

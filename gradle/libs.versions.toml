@@ -11,9 +11,7 @@ room = "2.6.1"
 okhttp = "4.12.0"
 kotlinxSerialization = "1.7.3"
 kotlinxCoroutines = "1.9.0"
-pdfboxAndroid = "2.0.27.0"
 media3 = "1.5.1"
-securityCrypto = "1.1.0-alpha06"
 ort = "1.30.0"
 qnnPlugin = "2.9.0"
 qnnRuntime = "2.53.0"
@@ -35,13 +33,12 @@ androidx-navigation-compose = { group = "androidx.navigation", name = "navigatio
 androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinxCoroutines" }
-pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfboxAndroid" }
 media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
 media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
-androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
 ortAndroid = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "ort" }
 ortQnn = { group = "com.qualcomm.qti", name = "onnxruntime-android-qnn", version.ref = "qnnPlugin" }
 qnnRuntime = { group = "com.qualcomm.qti", name = "qnn-runtime", version.ref = "qnnRuntime" }

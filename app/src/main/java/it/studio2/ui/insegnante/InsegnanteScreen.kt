@@ -99,8 +99,8 @@ fun InsegnanteScreen(vm: AppViewModel) {
     val turn by vm.teacherTurn.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val chapters by vm.chapters.collectAsStateWithLifecycle()
-    val sessions by vm.sessions.collectAsStateWithLifecycle()
+    val allChapters by vm.chapters.collectAsStateWithLifecycle()
+    val historySessions by vm.sessions.collectAsStateWithLifecycle()
 
     val pdfId by vm.teacherPdfId.collectAsStateWithLifecycle()
     val chapterId by vm.teacherChapterId.collectAsStateWithLifecycle()
@@ -121,6 +121,8 @@ fun InsegnanteScreen(vm: AppViewModel) {
     var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val selectedPdf = pdfs.firstOrNull { it.id == pdfId }
+    val chapters = allChapters.filter { it.pdfId == selectedPdf?.id }
+    val sessions = historySessions.filter { it.session.pdfId == selectedPdf?.id }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val recorder = remember { VoiceRecorder(context) }
@@ -183,8 +185,8 @@ fun InsegnanteScreen(vm: AppViewModel) {
 
     LaunchedEffect(pdfId) {
         if (selectedPdf != null) {
-            vm.refreshChapters(selectedPdf.name)
-            vm.refreshSessions(selectedPdf.name)
+            vm.refreshChapters(selectedPdf.id)
+            vm.refreshSessions(selectedPdf.id)
         }
     }
 

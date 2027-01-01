@@ -19,26 +19,20 @@ class TtsPlayer(context: Context) {
     private var currentFile: File? = null
 
     var speed: Float = 1.2f
+        set(value) {
+            field = value.coerceIn(0.25f, 4f)
+            player.playbackParameters = PlaybackParameters(field)
+        }
 
     var onPlaybackError: (() -> Unit)? = null
     var onCompleted: (() -> Unit)? = null
-
-    /** Callback sullo stato di riproduzione (true = in riproduzione, false = fermo). */
-    var onPlayingChanged: ((Boolean) -> Unit)? = null
 
     init {
         player.addListener(object : androidx.media3.common.Player.Listener {
             override fun onPlayerError(error: PlaybackException) { onPlaybackError?.invoke() }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                when (playbackState) {
-                    androidx.media3.common.Player.STATE_READY -> onPlayingChanged?.invoke(true)
-                    androidx.media3.common.Player.STATE_ENDED -> {
-                        onPlayingChanged?.invoke(false)
-                        onCompleted?.invoke()
-                    }
-                    androidx.media3.common.Player.STATE_IDLE -> onPlayingChanged?.invoke(false)
-                }
+                if (playbackState == androidx.media3.common.Player.STATE_ENDED) onCompleted?.invoke()
             }
         })
     }
@@ -49,7 +43,7 @@ class TtsPlayer(context: Context) {
         // spesso punta a /data/local/tmp, non accessibile all'app → niente audio.
         val dir = appContext.cacheDir
         currentFile?.delete()
-        val tmp = File(dir, "tts_${System.currentTimeMillis()}.mp3")
+        val tmp = File.createTempFile("tts_", ".mp3", dir)
         tmp.writeBytes(mp3Bytes)
         currentFile = tmp
         player.setMediaItem(MediaItem.fromUri(Uri.fromFile(tmp)))

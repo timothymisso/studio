@@ -1,28 +1,25 @@
 package it.studio2.ui
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import it.studio2.audio.GttsTts
 import it.studio2.audio.TtsPlayer
 import it.studio2.ui.theme.LocalStudioColors
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 
-/**
- * Pulsante "Ascolta" — sintetizza *text* con gTTS e lo riproduce a 1.2×
- * (come gtts_tts.py della web app). Un secondo tocco ferma la riproduzione.
- */
+/** Il secondo tocco interrompe anche una sintesi ancora in corso. */
 @Composable
 fun ListenButton(
     text: String,
@@ -31,45 +28,40 @@ fun ListenButton(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var playing by remember { mutableStateOf(false) }
-    val player = remember(ttsSpeed) {
-        TtsPlayer(context).apply {
-            speed = ttsSpeed
-            onPlayingChanged = { playing = it }
+    val player = remember(context) { TtsPlayer(context) }
+    var requested by remember(player, text, audioEnabled) { mutableStateOf(false) }
+    DisposableEffect(player) { onDispose { player.release() } }
+    LaunchedEffect(player, ttsSpeed) { player.speed = ttsSpeed }
+    LaunchedEffect(player, text, audioEnabled, requested) {
+        if (requested) {
+            player.onCompleted = { requested = false }
+            player.onPlaybackError = { requested = false }
+            try {
+                player.play(GttsTts.synthesize(text))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                requested = false
+            }
+        } else {
+            player.stop()
         }
     }
-    DisposableEffect(Unit) { onDispose { player.release() } }
 
     IconButton(
         enabled = audioEnabled && text.isNotBlank(),
-        onClick = {
-            if (!audioEnabled || text.isBlank()) return@IconButton
-            if (playing) {
-                player.stop()
-                playing = false
-            } else {
-                scope.launch {
-                    try {
-                        val bytes = GttsTts.synthesize(text)
-                        player.play(bytes)
-                    } catch (e: Exception) {
-                        // gTTS è un endpoint non ufficiale: silenzioso in caso di errore
-                    }
-                }
-            }
-        },
+        onClick = { requested = !requested },
         modifier = modifier,
     ) {
         Icon(
-            if (playing) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+            if (requested) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
             contentDescription = when {
                 !audioEnabled || text.isBlank() -> "Audio non disponibile"
-                playing -> "Ferma ascolto"
+                requested -> "Ferma ascolto"
                 else -> "Ascolta"
             },
             tint = when {
-                playing -> LocalStudioColors.current.error
+                requested -> LocalStudioColors.current.error
                 audioEnabled && text.isNotBlank() -> LocalStudioColors.current.primary
                 else -> LocalStudioColors.current.textLo
             },

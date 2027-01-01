@@ -10,14 +10,14 @@ APK firmato: [Release GitHub](https://github.com/timothymisso/studio/releases/la
 
 ## Funzionalità
 
-- **PDF**: importazione con SAF, copia nello storage interno (`filesDir/pdfs/`), estrazione del testo per pagina con `pdfbox-android`, pagine compresse in Room e cancellazione a cascata di tutti i dati collegati.
+- **PDF**: importazione con SAF, copia nello storage interno (`filesDir/pdfs/`), estrazione del testo per pagina con `PDFium`, pagine compresse in Room e cancellazione a cascata di tutti i dati collegati.
 - **Guida di studio**: heatmap delle pagine, capitoli, sessioni, punteggi, punti deboli aggregati e deduplicati con possibilità di segnarli come risolti.
 - **Ripeti a memoria**: risposta scritta o dettata, scelta dell’intervallo di pagine, correzione della trascrizione, valutazione AI 0-100 con punti corretti, mancanti, imprecisi, discordanze e suggerimenti.
 - **Flashcard**: generazione dai punti deboli, risposta scritta, verifica automatica, tentativi salvati e ascolto della risposta con TTS.
 - **Esame orale simulato**: PDF, capitolo o intervallo di pagine, durata 10-30 minuti, punti deboli inclusi, conversazione testuale o vocale, timer, valutazione finale in centesimi e trentesimi.
 - **Insegnante socratico**: sessione testuale o vocale, materiale e capitolo selezionabili, citazioni dal testo, prompt personalizzabile, valutazione finale.
 - **Voce**: dettatura con Groq Whisper (`whisper-large-v3` o `whisper-large-v3-turbo`) oppure completamente locale con Whisper Base, Small o Turbo su NPU; anteprima durante la dettatura, stop automatico alla pausa nelle conversazioni vocali, TTS gTTS e velocità regolabile.
-- **Impostazioni**: provider AI multipli (Gemini, DeepSeek, OpenAI o endpoint compatibile OpenAI), più chiavi API per provider con rotazione e cooldown, tema, prompt personalizzati, backup JSON.
+- **Impostazioni**: provider AI multipli (Gemini, DeepSeek, OpenAI o endpoint compatibile OpenAI), più chiavi API per provider con rotazione e cooldown, tema, prompt personalizzati, backup ZIP con importazione dei precedenti JSON.
 
 ## Stack
 
@@ -28,7 +28,7 @@ APK firmato: [Release GitHub](https://github.com/timothymisso/studio/releases/la
 | Architettura | Activity unica, `AppViewModel`, repository, coroutine e `StateFlow` |
 | Database | Room 2.6.1, database `studio2.db` |
 | Networking | OkHttp 4.12.0 + kotlinx.serialization |
-| PDF | `pdfbox-android` 2.0.27.0 |
+| PDF | `PDFium` 1.0.29 |
 | Audio | Media3/ExoPlayer 1.5.1, gTTS, Groq Whisper, Whisper locale |
 | Whisper locale | whisper.cpp 1.8.2 via NDK/JNI + ONNX Runtime 1.30.0 + Qualcomm QNN 2.9.0/2.53.0 |
 | Sicurezza | Android Keystore + AES-GCM |
@@ -71,7 +71,7 @@ app/src/main/
 │   ├── data/                # repository, backup, cifratura
 │   │   └── db/              # entità Room, DAO, database, codec pagine
 │   ├── net/                 # client OkHttp condiviso
-│   ├── pdf/                 # estrazione testo con pdfbox
+│   ├── pdf/                 # estrazione testo con PDFium
 │   ├── ui/                  # schermate Compose, ViewModel, tema, componenti
 │   └── util/                # similarità testuale
 └── res/
@@ -137,15 +137,17 @@ In Impostazioni → Trascrizione locale (sperimentale) puoi attivare Whisper sul
 
 ## Dati, backup e privacy
 
-- I PDF sono copiati in `filesDir/pdfs/`; il database Room è `studio2.db` (versione 3, con migrazioni `api_key_states` e rimozione della banca domande).
-- Le tabelle Room coprono PDF, sessioni, capitoli, intervalli studiati, provider, flashcard, tentativi delle flashcard, concetti risolti, impostazioni e stato delle API key.
+- I PDF sono copiati in `filesDir/pdfs/`; il database Room è `studio2.db` (versione 4). Lo storico è associato all’ID del PDF. Per gli omonimi già presenti, la migrazione conserva una copia indipendente dello storico condiviso per ciascun documento.
+- Le tabelle Room coprono PDF, sessioni, capitoli, intervalli studiati, provider, flashcard, tentativi delle flashcard, concetti risolti e impostazioni. Il cooldown delle chiavi è temporaneo e resta in memoria.
 - Le API key dei provider e la chiave Groq sono cifrate con AES-GCM usando una chiave dell’Android Keystore (`studio2_secret_v1`).
-- Il backup JSON esporta l’intero database e i file PDF (in Base64), comprese tutte le impostazioni e la configurazione dei provider, **incluse le API key decifrate**: va conservato come un file sensibile. L’importazione sostituisce tutti i dati presenti in un’unica transazione e ripristina anche i PDF.
+- Il backup ZIP contiene un manifest JSON e i PDF separati, scritti in streaming. Include le **API key in chiaro**. Il ripristino accetta anche i vecchi JSON, prepara i file prima della transazione Room e sostituisce tutti i dati locali.
 - Il provider AI scelto riceve il testo dei PDF e le risposte. Con Groq, l’audio della dettatura viene inviato al servizio. Con Whisper locale l’audio resta sul telefono. gTTS riceve il testo da leggere. Non ci sono analytics, backend dell’app o sincronizzazione tra dispositivi.
 
 ## Test
 
 I test strumentati sono in `app/src/androidTest/`:
+
+- `PdfHistoryTest` verifica migrazione da Room v3, omonimi, ripristino ZIP e JSON e rollback in caso di errore.
 
 - `SpeechPauseTest`: verifica la logica di fine parlato.
 - `LocalWhisperTest`: trascrizione JFK, audio lungo (>30 s), campione italiano con contesto PDF, Base/Small CPU e annullamento di un’anteprima CPU. I test usano i modelli già installati e si saltano se il modello richiesto non è presente.
@@ -156,17 +158,17 @@ I test strumentati sono in `app/src/androidTest/`:
 ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.downloadBase=true
 ```
 
-Non sono presenti test unitari JVM né pipeline CI.
+I test JVM si eseguono con `./gradlew testDebugUnitTest`. Verificano la rotazione delle chiavi, la cancellazione HTTP e la gestione dei WAV malformati. GitHub Actions esegue questi test e compila la versione debug.
 
 ## Limiti attuali
 
 - Le funzioni AI di studio, Groq e gTTS richiedono una connessione. La dettatura locale funziona offline dopo il download del modello, ma la correzione AI non è offline.
 - I PDF scansionati senza testo non sono supportati (nessun OCR).
 - gTTS è un endpoint non ufficiale e può smettere di funzionare.
-- Il backup JSON include i segreti in chiaro (API key decifrate); la cifratura del file di backup è da valutare.
+- Il backup automatico Android comprende il database e i PDF. Su un nuovo dispositivo occorre reinserire le chiavi API e riscaricare i modelli Whisper.
 - Non sono presenti sincronizzazione tra dispositivi, firma release configurata nel progetto o APK nel repository.
 - Il tema usa stringhe e colori hardcoded; non ci sono risorse `values-night` né localizzazione.
-- I test richiedono un device/emulatore e i modelli Whisper installati dove previsto.
+- I test strumentati richiedono un device/emulatore e i modelli Whisper installati dove previsto.
 
 ## Problemi comuni
 

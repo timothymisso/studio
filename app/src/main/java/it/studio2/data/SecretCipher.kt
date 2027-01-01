@@ -13,12 +13,6 @@ import javax.crypto.spec.GCMParameterSpec
  * Cifratura AES-GCM "a riposo" per i segreti dell'app (chiave Groq, API key
  * dei provider AI). La chiave di cifratura vive nell'Android Keystore ed è
  * device-specific: i valori sono salvati in Room come `Base64(iv):Base64(ct)`.
- *
- * Tutti i metodi sono fail-safe: in caso di errore (Keystore non disponibile,
- * dati non cifrati legacy, ecc.) ritornano `null`, e il chiamante ripiega sul
- * valore in chiaro. Questo garantisce che:
- * - i dati già salvati in chiaro continuino a funzionare;
- * - nessuna scrittura venga mai persa o resa illeggibile.
  */
 object SecretCipher {
 
@@ -26,15 +20,17 @@ object SecretCipher {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val GCM_TAG_BITS = 128
 
-    /** Cifra una stringa. Ritorna `null` in caso di errore (fallback in chiaro). */
-    fun encrypt(plain: String): String? = try {
+    class EncryptionException(cause: Exception) :
+        IllegalStateException("Impossibile proteggere le chiavi API. Riprova dopo aver sbloccato il dispositivo.", cause)
+
+    fun encrypt(plain: String): String = try {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         val iv = cipher.iv
         val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
     } catch (e: Exception) {
-        null
+        throw EncryptionException(e)
     }
 
     /** Decifra una stringa cifrata con [encrypt]. Ritorna `null` se non è cifrata/decifrabile. */
@@ -52,9 +48,14 @@ object SecretCipher {
         }
     }
 
-    /** Decifra se possibile, altrimenti restituisce il valore così com'è. */
-    fun decryptOrPlain(enc: String): String = decrypt(enc) ?: enc
+    // I vecchi valori in chiaro sono una lista JSON o una chiave Groq.
+    // Una credenziale cifrata su un altro dispositivo richiede un nuovo inserimento.
+    fun decryptOrPlain(enc: String): String {
+        if (enc.isBlank() || enc.trimStart().startsWith("[") || ':' !in enc) return enc
+        return decrypt(enc).orEmpty()
+    }
 
+    @Synchronized
     private fun getOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }

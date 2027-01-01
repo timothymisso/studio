@@ -1,7 +1,9 @@
 package it.studio2.data
 
+import androidx.room.withTransaction
 import it.studio2.data.db.AppDatabase
 import it.studio2.data.db.ChapterEntity
+import it.studio2.data.db.PdfEntity
 import it.studio2.data.db.SessionEntity
 import it.studio2.data.db.StudiedRangeEntity
 import it.studio2.util.TextSimilarity
@@ -27,7 +29,7 @@ class StudyRepository(private val db: AppDatabase) {
     // ── Sessioni ────────────────────────────────────────────────────────────
 
     suspend fun saveSession(
-        pdfName: String,
+        pdf: PdfEntity,
         pageRange: String,
         score: Int,
         summary: String,
@@ -36,10 +38,11 @@ class StudyRepository(private val db: AppDatabase) {
         inaccurate: List<String>,
         suggestions: List<String>,
         weakPointDetails: String? = null,
-    ): SessionEntity {
+    ): SessionEntity = db.withTransaction {
         val session = SessionEntity(
             id = UUID.randomUUID().toString(),
-            pdfName = pdfName,
+            pdfName = pdf.name,
+            pdfId = pdf.id,
             pageRange = pageRange,
             score = score.coerceIn(0, 100),
             summary = summary,
@@ -55,17 +58,18 @@ class StudyRepository(private val db: AppDatabase) {
             rangeDao.upsert(
                 StudiedRangeEntity(
                     id = UUID.randomUUID().toString(),
-                    pdfName = pdfName,
+                    pdfName = pdf.name,
+                    pdfId = pdf.id,
                     pageRange = pageRange,
                     score = score.coerceIn(0, 100),
                     studiedAt = java.time.Instant.now().toString(),
                 )
             )
         }
-        return session
+        session
     }
 
-    suspend fun getSessions(pdfName: String): List<SessionEntity> = sessionDao.getForPdf(pdfName)
+    suspend fun getSessions(pdfId: String): List<SessionEntity> = sessionDao.getForPdf(pdfId)
 
     data class SessionInfo(
         val session: SessionEntity,
@@ -75,8 +79,8 @@ class StudyRepository(private val db: AppDatabase) {
         val suggestions: List<String>,
     )
 
-    suspend fun getSessionInfos(pdfName: String): List<SessionInfo> =
-        sessionDao.getForPdf(pdfName).map { it.toInfo() }
+    suspend fun getSessionInfos(pdfId: String): List<SessionInfo> =
+        sessionDao.getForPdf(pdfId).map { it.toInfo() }
 
     suspend fun getAllSessionInfos(): List<SessionInfo> =
         sessionDao.getAll().map { it.toInfo() }
@@ -97,37 +101,38 @@ class StudyRepository(private val db: AppDatabase) {
 
     // ── Capitoli ────────────────────────────────────────────────────────────
 
-    suspend fun saveChapters(pdfName: String, chapters: List<Triple<String, Int, Int>>) {
-        chapterDao.deleteForPdf(pdfName)
+    suspend fun saveChapters(pdf: PdfEntity, chapters: List<Triple<String, Int, Int>>) = db.withTransaction {
+        chapterDao.deleteForPdf(pdf.id)
         val entities = chapters.map { (name, from, to) ->
-            ChapterEntity(UUID.randomUUID().toString(), pdfName, name, from, to)
+            ChapterEntity(UUID.randomUUID().toString(), pdf.name, name, from, to, pdf.id)
         }
         chapterDao.upsertAll(entities)
     }
 
-    suspend fun getChapters(pdfName: String): List<ChapterEntity> = chapterDao.getForPdf(pdfName)
+    suspend fun getChapters(pdfId: String): List<ChapterEntity> = chapterDao.getForPdf(pdfId)
 
     suspend fun deleteChapter(id: String) = chapterDao.deleteById(id)
 
-    suspend fun getStudiedRanges(pdfName: String) = rangeDao.getForPdf(pdfName)
+    suspend fun getStudiedRanges(pdfId: String) = rangeDao.getForPdf(pdfId)
 
     // ── Concetti risolti (porting di /api/concepts/resolve) ────────────────
 
-    suspend fun getResolvedConcepts(pdfName: String): List<String> =
-        db.resolvedConceptDao().getForPdf(pdfName).map { it.conceptKey }
+    suspend fun getResolvedConcepts(pdfId: String): List<String> =
+        db.resolvedConceptDao().getForPdf(pdfId).map { it.conceptKey }
 
-    suspend fun resolveConcept(pdfName: String, concept: String) {
+    suspend fun resolveConcept(pdf: PdfEntity, concept: String) {
         db.resolvedConceptDao().insert(
             it.studio2.data.db.ResolvedConceptEntity(
-                pdfName = pdfName,
+                pdfName = pdf.name,
+                pdfId = pdf.id,
                 conceptKey = concept.trim().lowercase(),
                 resolvedAt = java.time.Instant.now().toString(),
             )
         )
     }
 
-    suspend fun unresolveConcept(pdfName: String, concept: String) {
-        db.resolvedConceptDao().delete(pdfName, concept.trim().lowercase())
+    suspend fun unresolveConcept(pdfId: String, concept: String) {
+        db.resolvedConceptDao().delete(pdfId, concept.trim().lowercase())
     }
 
     // ── Heatmap ─────────────────────────────────────────────────────────────

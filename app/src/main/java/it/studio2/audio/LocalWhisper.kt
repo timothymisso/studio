@@ -21,7 +21,6 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.nio.IntBuffer
 import java.util.Base64
 
 /** Sessione locale condivisa. Carica solo il motore selezionato e serializza l'inferenza. */
@@ -198,17 +197,18 @@ object LocalWhisper {
 
     // ── WAV → PCM16 ───────────────────────────────────────────────────
 
-    private fun pcmFromWav(wav: ByteArray): ShortArray {
+    internal fun pcmFromWav(wav: ByteArray): ShortArray {
         if (wav.size < 44) throw IllegalArgumentException("WAV troppo corto")
         var off = 12
         var dataStart = -1
         var dataLen = 0
-        while (off + 8 <= wav.size) {
+        while (off <= wav.size - 8) {
             val id = String(wav, off, 4, Charsets.ISO_8859_1)
             val size = leInt(wav, off + 4)
+            require(size in 0..(wav.size - off - 8)) { "Dimensione chunk WAV non valida" }
             if (id == "data") {
                 dataStart = off + 8
-                dataLen = minOf(size, wav.size - dataStart)
+                dataLen = size
                 break
             }
             off += 8 + size + (size and 1)
@@ -236,6 +236,9 @@ object LocalWhisper {
         private val decoder: OrtSession
         private val melFilters: FloatArray
         private val tokenizer: Tokenizer
+        private val options: OrtSession.SessionOptions
+        private val window = DoubleArray(N_FFT) { 0.5 * (1.0 - kotlin.math.cos(2.0 * Math.PI * it / N_FFT)) }
+        private val fft = DoubleFFT_1D(N_FFT.toLong())
 
         init {
             ensureQnnRegistered(env, context)
@@ -248,47 +251,58 @@ object LocalWhisper {
                     "Trascrizione locale non disponibile su questo dispositivo (serve uno Snapdragon con NPU QNN).",
                 )
             }
-            val opts = OrtSession.SessionOptions()
-            opts.addExecutionProvider(
-                devices,
-                mapOf(
-                    "backend_path" to File(nativeDir, "libQnnHtp.so").absolutePath,
-                    "htp_performance_mode" to "balanced",
-                    "qnn_context_priority" to "high",
-                    "htp_graph_finalization_optimization_mode" to "3",
-                    // Snapdragon 8 Elite (Galaxy S25 Ultra): SoC model 69, HTP v79
-                    // (valori presi da metadata.json del pacchetto Qualcomm).
-                    "soc_model" to "69",
-                    "htp_arch" to "79",
-                    "enable_htp_fp16_precision" to "0",
-                    "offload_graph_io_quantization" to "0",
-                ),
-            )
-
-            val dir = WhisperModel.TURBO.directory(context)
-            encoder = try {
-                env.createSession(File(dir, "encoder.onnx").absolutePath, opts)
-            } catch (e: Exception) {
-                throw LocalWhisperException(
-                    "Creazione sessione encoder fallita: ${e.message}",
-                    "Whisper locale non disponibile: inizializzazione NPU fallita (${e.message ?: "errore"}).",
-                )
-            }
-            decoder = try {
-                env.createSession(File(dir, "decoder.onnx").absolutePath, opts)
-            } catch (e: Exception) {
-                throw LocalWhisperException(
-                    "Creazione sessione decoder fallita: ${e.message}",
-                    "Whisper locale non disponibile: inizializzazione NPU fallita (${e.message ?: "errore"}).",
-                )
-            }
             melFilters = loadMelFilters(context)
             tokenizer = loadTokenizer(context)
+            val dir = WhisperModel.TURBO.directory(context)
+            options = OrtSession.SessionOptions()
+            try {
+                options.addExecutionProvider(
+                    devices,
+                    mapOf(
+                        "backend_path" to File(nativeDir, "libQnnHtp.so").absolutePath,
+                        "htp_performance_mode" to "balanced",
+                        "qnn_context_priority" to "high",
+                        "htp_graph_finalization_optimization_mode" to "3",
+                        // Snapdragon 8 Elite (Galaxy S25 Ultra): SoC model 69, HTP v79
+                        // (valori presi da metadata.json del pacchetto Qualcomm).
+                        "soc_model" to "69",
+                        "htp_arch" to "79",
+                        "enable_htp_fp16_precision" to "0",
+                        "offload_graph_io_quantization" to "0",
+                    ),
+                )
+                encoder = createSession(dir, "encoder")
+                try {
+                    decoder = createSession(dir, "decoder")
+                } catch (failure: Throwable) {
+                    encoder.close()
+                    throw failure
+                }
+            } catch (failure: Throwable) {
+                options.close()
+                throw failure
+            }
+        }
+
+        private fun createSession(dir: File, name: String): OrtSession = try {
+            env.createSession(File(dir, "$name.onnx").absolutePath, options)
+        } catch (e: Exception) {
+            throw LocalWhisperException(
+                "Creazione sessione $name fallita: ${e.message}",
+                "Whisper locale non disponibile: inizializzazione NPU fallita (${e.message ?: "errore"}).",
+            )
         }
 
         fun release() {
-            decoder.close()
-            encoder.close()
+            try {
+                decoder.close()
+            } finally {
+                try {
+                    encoder.close()
+                } finally {
+                    options.close()
+                }
+            }
         }
 
         suspend fun transcribe(pcm: ShortArray, prompt: String, language: String): String {
@@ -321,84 +335,66 @@ object LocalWhisper {
             val kSelfShape = longArrayOf(HEADS.toLong(), 1, HEAD_DIM.toLong(), SELF_LEN.toLong())
             val vSelfShape = longArrayOf(HEADS.toLong(), 1, SELF_LEN.toLong(), HEAD_DIM.toLong())
 
-            // 1) Encoder
-            val crossK = Array(LAYERS) { l -> ByteArray(crossSize()) }
-            val crossV = Array(LAYERS) { l -> ByteArray(crossSize()) }
-            val melTensor = OnnxTensor.createTensor(
-                env, FloatBuffer.wrap(mel), longArrayOf(1, N_MELS.toLong(), N_FRAMES.toLong()),
-            )
-            melTensor.use { input ->
-                encoder.run(mapOf("input_features" to input)).use { res ->
-                    for (l in 0 until LAYERS) {
-                        crossK[l] = uint8Bytes(res, "k_cache_cross_$l")
-                        crossV[l] = uint8Bytes(res, "v_cache_cross_$l")
+            // Le sessioni sono serializzate dal mutex. Gli stessi buffer diretti
+            // restano validi per tutta la decodifica di questa finestra.
+            val inputs = mutableMapOf<String, OnnxTensor>()
+            try {
+                OnnxTensor.createTensor(
+                    env, FloatBuffer.wrap(mel), longArrayOf(1, N_MELS.toLong(), N_FRAMES.toLong()),
+                ).use { input ->
+                    encoder.run(mapOf("input_features" to input)).use { result ->
+                        for (layer in 0 until LAYERS) {
+                            for ((key, shape) in listOf("k" to kCrossShape, "v" to vCrossShape)) {
+                                val name = "${key}_cache_cross_$layer"
+                                val buffer = outputBytes(result, name)
+                                inputs[name] = OnnxTensor.createTensor(env, buffer, shape, OnnxJavaType.UINT8)
+                            }
+                        }
                     }
                 }
-            }
 
-            // 2) Tensori cross-cache costanti per tutti i passi del decoder
-            val crossKTensors = Array(LAYERS) { l -> uint8Tensor(crossK[l], kCrossShape) }
-            val crossVTensors = Array(LAYERS) { l -> uint8Tensor(crossV[l], vCrossShape) }
-
-            try {
-                // 3) Cache self iniziali: valore float 0 = byte zero_point (128)
-                val selfK = Array(LAYERS) { ByteArray(selfSize()) { 128.toByte() } }
-                val selfV = Array(LAYERS) { ByteArray(selfSize()) { 128.toByte() } }
+                val self = mutableMapOf<String, ByteBuffer>()
+                val zeros = ByteArray(HEADS * HEAD_DIM * SELF_LEN) { 128.toByte() }
+                for (layer in 0 until LAYERS) {
+                    for ((key, shape) in listOf("k" to kSelfShape, "v" to vSelfShape)) {
+                        val name = "${key}_cache_self_$layer"
+                        val buffer = ByteBuffer.allocateDirect(zeros.size).order(ByteOrder.nativeOrder())
+                        buffer.put(zeros)
+                        buffer.rewind()
+                        self["${name}_out"] = buffer
+                        inputs["${name}_in"] = OnnxTensor.createTensor(env, buffer, shape, OnnxJavaType.UINT8)
+                    }
+                }
 
                 val prefix = buildPrefix(tokenizer, prompt, language)
                 val feed = ArrayList<Long>(CACHE_LEN)
                 feed.addAll(prefix)
                 val generated = ArrayList<Long>(CACHE_LEN)
 
-                val attention = FloatArray(MAX_DECODE) { MASK_NEG }
-                val attnShape = longArrayOf(1, 1, 1, MAX_DECODE.toLong())
-                val idsShape = longArrayOf(1, 1)
-                val posShape = longArrayOf(1)
+                val attention = ByteBuffer.allocateDirect(MAX_DECODE * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                attention.put(FloatArray(MAX_DECODE) { MASK_NEG })
+                attention.rewind()
+                val token = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asIntBuffer()
+                val position = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asIntBuffer()
+                inputs["input_ids"] = OnnxTensor.createTensor(env, token, longArrayOf(1, 1))
+                inputs["position_ids"] = OnnxTensor.createTensor(env, position, longArrayOf(1))
+                inputs["attention_mask"] = OnnxTensor.createTensor(env, attention, longArrayOf(1, 1, 1, MAX_DECODE.toLong()))
 
                 var step = 0
                 while (step < CACHE_LEN) {
                     currentCoroutineContext().ensureActive()
-                    // Right-aligned mask: al passo n è attiva la posizione 200-1-n.
-                    attention[MAX_DECODE - 1 - step] = 0f
-
-                    val idsTensor = OnnxTensor.createTensor(
-                        env, IntBuffer.wrap(intArrayOf(feed[step].toInt())), idsShape,
-                    )
-                    val attnTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(attention), attnShape)
-                    val posTensor = OnnxTensor.createTensor(
-                        env, IntBuffer.wrap(intArrayOf(step)), posShape,
-                    )
-                    val stepSelfK = Array(LAYERS) { l -> uint8Tensor(selfK[l], kSelfShape) }
-                    val stepSelfV = Array(LAYERS) { l -> uint8Tensor(selfV[l], vSelfShape) }
-
-                    val inputs = HashMap<String, OnnxTensor>(2 + 2 * LAYERS * 2)
-                    inputs["input_ids"] = idsTensor
-                    inputs["attention_mask"] = attnTensor
-                    inputs["position_ids"] = posTensor
-                    for (l in 0 until LAYERS) {
-                        inputs["k_cache_self_${l}_in"] = stepSelfK[l]
-                        inputs["v_cache_self_${l}_in"] = stepSelfV[l]
-                        inputs["k_cache_cross_$l"] = crossKTensors[l]
-                        inputs["v_cache_cross_$l"] = crossVTensors[l]
-                    }
-
-                    var predicted = -1
-                    try {
-                        decoder.run(inputs).use { res ->
-                            for (l in 0 until LAYERS) {
-                                selfK[l] = uint8Bytes(res, "k_cache_self_${l}_out")
-                                selfV[l] = uint8Bytes(res, "v_cache_self_${l}_out")
-                            }
-                            if (step >= prefix.size - 1) {
-                                predicted = argmax(res, "logits")
-                            }
+                    attention.put(MAX_DECODE - 1 - step, 0f)
+                    token.put(0, feed[step].toInt())
+                    position.put(0, step)
+                    val predicted = decoder.run(inputs).use { result ->
+                        for ((name, buffer) in self) {
+                            val output = outputBytes(result, name)
+                            check(output.remaining() == buffer.capacity()) { "Cache Whisper non valida" }
+                            buffer.rewind()
+                            buffer.put(output)
+                            buffer.rewind()
                         }
-                    } finally {
-                        idsTensor.close()
-                        attnTensor.close()
-                        posTensor.close()
-                        stepSelfK.forEach { it.close() }
-                        stepSelfV.forEach { it.close() }
+                        if (step >= prefix.size - 1) argmax(result, "logits") else -1
                     }
 
                     if (predicted >= 0) {
@@ -411,28 +407,13 @@ object LocalWhisper {
                 }
                 return tokenizer.decode(generated)
             } finally {
-                crossKTensors.forEach { it.close() }
-                crossVTensors.forEach { it.close() }
+                inputs.values.forEach { it.close() }
             }
         }
 
-        private fun crossSize() = HEADS * 1 * HEAD_DIM * CROSS_LEN
-        private fun selfSize() = HEADS * 1 * HEAD_DIM * SELF_LEN
-
-        private fun uint8Tensor(bytes: ByteArray, shape: LongArray): OnnxTensor {
-            val bb = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
-            bb.put(bytes)
-            bb.flip()
-            return OnnxTensor.createTensor(env, bb, shape, OnnxJavaType.UINT8)
-        }
-
-        private fun uint8Bytes(res: OrtSession.Result, name: String): ByteArray {
-            val t = res.get(name).orElseThrow { IllegalStateException("Output $name mancante") } as OnnxTensor
-            val bb = t.byteBuffer
-            bb.rewind()
-            val arr = ByteArray(bb.remaining())
-            bb.get(arr)
-            return arr
+        private fun outputBytes(result: OrtSession.Result, name: String): ByteBuffer {
+            val tensor = result.get(name).orElseThrow { IllegalStateException("Output $name mancante") } as OnnxTensor
+            return tensor.byteBuffer.also { it.rewind() }
         }
 
         private fun argmax(res: OrtSession.Result, name: String): Int {
@@ -471,8 +452,6 @@ object LocalWhisper {
                 }
             }
 
-            val window = DoubleArray(N_FFT) { 0.5 * (1.0 - kotlin.math.cos(2.0 * Math.PI * it / N_FFT)) }
-            val fft = DoubleFFT_1D(N_FFT.toLong())
             val buf = DoubleArray(N_FFT)
             val power = FloatArray(N_BINS)
             val mel = FloatArray(N_MELS * N_FRAMES)

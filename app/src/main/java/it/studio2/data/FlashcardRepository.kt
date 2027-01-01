@@ -3,6 +3,7 @@ package it.studio2.data
 import it.studio2.ai.AiClient
 import it.studio2.ai.Flashcards
 import it.studio2.data.db.AppDatabase
+import it.studio2.data.db.PdfEntity
 import it.studio2.data.db.FlashcardAttemptEntity
 import it.studio2.data.db.FlashcardEntity
 import it.studio2.util.TextSimilarity
@@ -18,26 +19,26 @@ class FlashcardRepository(
 ) {
     private val dao get() = db.flashcardDao()
 
-    suspend fun getForPdf(pdfName: String): List<FlashcardEntity> = dao.getForPdf(pdfName)
+    suspend fun getForPdf(pdfId: String): List<FlashcardEntity> = dao.getForPdf(pdfId)
 
     suspend fun getAll(): List<FlashcardEntity> = dao.getAll()
 
-    suspend fun getByConcepts(pdfName: String, concepts: List<String>): List<FlashcardEntity> =
-        dao.getByConcepts(pdfName, concepts)
+    suspend fun getByConcepts(pdfId: String, concepts: List<String>): List<FlashcardEntity> =
+        dao.getByConcepts(pdfId, concepts)
 
-    suspend fun countForPdf(pdfName: String): Int = dao.countForPdf(pdfName)
+    suspend fun countForPdf(pdfId: String): Int = dao.countForPdf(pdfId)
 
-    suspend fun deleteForConcepts(pdfName: String, concepts: List<String>) =
-        dao.deleteForConcepts(pdfName, concepts)
+    suspend fun deleteForConcepts(pdfId: String, concepts: List<String>) =
+        dao.deleteForConcepts(pdfId, concepts)
 
-    suspend fun deleteById(id: Long) = dao.deleteById(id)
+    suspend fun deleteById(id: Int) = dao.deleteById(id)
 
     /**
      * Genera flashcard per i concetti NUOVI (dedup server-side come in app.py).
      * Ritorna (flashcard salvate, concetti saltati per dedup).
      */
     suspend fun generateForConcepts(
-        pdfName: String,
+        pdf: PdfEntity,
         items: List<Flashcards.ConceptItem>,
         excerpts: Map<String, String>,
         pageRange: String,
@@ -66,7 +67,7 @@ class FlashcardRepository(
         if (candidates.isEmpty()) return emptyList<FlashcardEntity>() to 0
 
         // Dedup: filtra i concetti già coperti da flashcard esistenti
-        val existing = dao.getForPdf(pdfName).filter {
+        val existing = dao.getForPdf(pdf.id).filter {
             pageRange.isBlank() || it.pageRange == pageRange
         }
         val existingConcepts = existing.map { it.concept.lowercase() }.toSet()
@@ -75,12 +76,13 @@ class FlashcardRepository(
         if (newCandidates.isEmpty()) return existing to skipped
 
         // Genera con l'AI (parallelizzato), poi salva
-        val generated = Flashcards.generate(ai, newCandidates, excerpts, pdfName)
+        val generated = Flashcards.generate(ai, newCandidates, excerpts, pdf.name)
         val saved = mutableListOf<FlashcardEntity>()
         for ((item, card) in generated) {
             val conceptKey = card.concept.trim().lowercase()
             val entity = FlashcardEntity(
-                pdfName = pdfName,
+                pdfId = pdf.id,
+                pdfName = pdf.name,
                 concept = card.concept,
                 question = card.question,
                 answer = card.answer,
@@ -90,8 +92,8 @@ class FlashcardRepository(
                 weakPointType = item.type,
                 createdAt = java.time.Instant.now().toString(),
             )
-            dao.insert(entity)
-            saved.add(entity)
+            val id = dao.insert(entity)
+            saved.add(entity.copy(id = Math.toIntExact(id)))
         }
         return saved to skipped
     }

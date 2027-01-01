@@ -1,6 +1,7 @@
 package it.studio2.audio
 
 import it.studio2.net.Http
+import it.studio2.net.readResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
@@ -37,7 +38,7 @@ object GttsTts {
         out.toByteArray()
     }
 
-    private fun synthesizeChunk(text: String, lang: String): ByteArray {
+    private suspend fun synthesizeChunk(text: String, lang: String): ByteArray {
         val encoded = URLEncoder.encode(text, "UTF-8")
         val url = "$TTS_URL?ie=UTF-8&q=$encoded&tl=$lang&client=tw-ob"
         val request = Request.Builder()
@@ -45,11 +46,11 @@ object GttsTts {
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
             .header("Referer", "https://translate.google.com/")
             .build()
-        http.newCall(request).execute().use { resp ->
+        return http.newCall(request).readResponse { resp ->
             if (!resp.isSuccessful) throw TtsException("gTTS HTTP ${resp.code}")
             val bytes = resp.body?.bytes() ?: throw TtsException("gTTS: risposta vuota")
             if (bytes.size < 100) throw TtsException("gTTS: audio non valido")
-            return bytes
+            bytes
         }
     }
 

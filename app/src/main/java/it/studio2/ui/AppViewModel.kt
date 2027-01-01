@@ -11,6 +11,7 @@ import it.studio2.ai.Evaluation
 import it.studio2.audio.GroqStt
 import it.studio2.audio.WhisperModel
 import it.studio2.audio.LocalWhisper
+import it.studio2.data.SecretCipher
 import it.studio2.data.StudyRepository
 import it.studio2.data.db.FlashcardEntity
 import it.studio2.data.db.PdfEntity
@@ -57,6 +58,10 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         container.whisperModels.getValue(model).download(viewModelScope)
     }
 
+    fun cancelWhisperModelDownload(model: WhisperModel) {
+        container.whisperModels.getValue(model).cancelDownload()
+    }
+
     fun deleteWhisperModel(model: WhisperModel) {
         container.whisperModels.getValue(model).delete()
         viewModelScope.launch { LocalWhisper.release(model) }
@@ -82,6 +87,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 // navigazione/rotazione del ViewModel. Lo stato "processing →
                 // ready/error" arriva all'UI tramite il Flow Room di `pdfs`.
                 container.appScope.launch { container.pdfs.parsePdf(entity) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _message.value = "Import fallito: ${e.message}"
             } finally {
@@ -93,7 +100,6 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     fun deletePdf(pdf: PdfEntity) {
         viewModelScope.launch {
             container.pdfs.delete(pdf.id)
-            container.reviews.clear(pdf.id)
             _message.value = "Eliminato: ${pdf.name}"
         }
     }
@@ -108,22 +114,22 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     private val _chapters = MutableStateFlow<List<it.studio2.data.db.ChapterEntity>>(emptyList())
     val chapters: StateFlow<List<it.studio2.data.db.ChapterEntity>> = _chapters.asStateFlow()
 
-    fun refreshChapters(pdfName: String) {
-        viewModelScope.launch { _chapters.value = container.study.getChapters(pdfName) }
+    fun refreshChapters(pdfId: String) {
+        viewModelScope.launch { _chapters.value = container.study.getChapters(pdfId) }
     }
 
-    fun saveChapters(pdfName: String, chapters: List<Triple<String, Int, Int>>) {
+    fun saveChapters(pdf: PdfEntity, chapters: List<Triple<String, Int, Int>>) {
         viewModelScope.launch {
-            container.study.saveChapters(pdfName, chapters)
-            refreshChapters(pdfName)
+            container.study.saveChapters(pdf, chapters)
+            refreshChapters(pdf.id)
             _message.value = "Capitoli salvati (${chapters.size})"
         }
     }
 
-    fun deleteChapter(id: String, pdfName: String) {
+    fun deleteChapter(id: String, pdfId: String) {
         viewModelScope.launch {
             container.study.deleteChapter(id)
-            refreshChapters(pdfName)
+            refreshChapters(pdfId)
         }
     }
 
@@ -131,24 +137,24 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     private val _resolvedConcepts = MutableStateFlow<List<String>>(emptyList())
     val resolvedConcepts: StateFlow<List<String>> = _resolvedConcepts.asStateFlow()
 
-    fun refreshResolved(pdfName: String) {
+    fun refreshResolved(pdfId: String) {
         viewModelScope.launch {
-            _resolvedConcepts.value = container.study.getResolvedConcepts(pdfName)
+            _resolvedConcepts.value = container.study.getResolvedConcepts(pdfId)
         }
     }
 
-    fun resolveConcept(pdfName: String, concept: String) {
+    fun resolveConcept(pdf: PdfEntity, concept: String) {
         viewModelScope.launch {
-            container.study.resolveConcept(pdfName, concept)
-            refreshResolved(pdfName)
+            container.study.resolveConcept(pdf, concept)
+            refreshResolved(pdf.id)
             _message.value = "Concetto segnato come risolto"
         }
     }
 
-    fun unresolveConcept(pdfName: String, concept: String) {
+    fun unresolveConcept(pdfId: String, concept: String) {
         viewModelScope.launch {
-            container.study.unresolveConcept(pdfName, concept)
-            refreshResolved(pdfName)
+            container.study.unresolveConcept(pdfId, concept)
+            refreshResolved(pdfId)
         }
     }
 
@@ -159,9 +165,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     private val _generatingFlashcards = MutableStateFlow(false)
     val generatingFlashcards: StateFlow<Boolean> = _generatingFlashcards.asStateFlow()
 
-    fun loadFlashcards(pdfName: String) {
+    fun loadFlashcards(pdfId: String) {
         viewModelScope.launch {
-            _flashcards.value = container.flashcards.getForPdf(pdfName)
+            _flashcards.value = container.flashcards.getForPdf(pdfId)
         }
     }
 
@@ -182,7 +188,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                     return@launch
                 }
 
-                val sessions = container.study.getSessions(pdf.name)
+                val sessions = container.study.getSessions(pdf.id)
                 val weakPoints = container.study.getWeakPoints(sessions)
                 if (weakPoints.isEmpty()) {
                     _message.value = "Nessun punto debole. Fai prima una sessione di recall per scoprire cosa ripassare."
@@ -201,14 +207,16 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                     ex.firstOrNull()?.let { excerpts[it.concept.lowercase()] = it.excerpt }
                 }
                 val (saved, skipped) = container.flashcards.generateForConcepts(
-                    pdf.name, emptyList(), excerpts, "", weakPoints,
+                    pdf, emptyList(), excerpts, "", weakPoints,
                 )
-                _flashcards.value = container.flashcards.getForPdf(pdf.name)
+                _flashcards.value = container.flashcards.getForPdf(pdf.id)
                 _message.value = when {
                     saved.isNotEmpty() -> "Generate ${saved.size} flashcard${if (skipped > 0) " (${skipped} già esistenti)" else ""}"
                     skipped > 0 -> "Tutti i concetti sono già coperti da flashcard esistenti."
                     else -> "Nessun concetto selezionato."
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _message.value = "Errore generazione: ${e.message}"
             } finally {
@@ -220,9 +228,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     private val _sessions = MutableStateFlow<List<StudyRepository.SessionInfo>>(emptyList())
     val sessions: StateFlow<List<StudyRepository.SessionInfo>> = _sessions.asStateFlow()
 
-    fun refreshSessions(pdfName: String) {
+    fun refreshSessions(pdfId: String) {
         viewModelScope.launch {
-            _sessions.value = container.study.getSessionInfos(pdfName)
+            _sessions.value = container.study.getSessionInfos(pdfId)
         }
     }
 
@@ -283,7 +291,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                         incomplete = result.missing, conflicts = result.conflicts))
                 // Salva sessione + studied range
                 container.study.saveSession(
-                    pdfName = pdf.name,
+                    pdf = pdf,
                     pageRange = pageRange,
                     score = result.score,
                     summary = result.summary,
@@ -293,57 +301,14 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                     suggestions = result.suggestions,
                     weakPointDetails = null,
                 )
-                refreshSessions(pdf.name)
+                refreshSessions(pdf.id)
                 onDone()
             } catch (e: AiClient.AiException) {
                 _message.value = e.message
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _message.value = "Errore: ${e.message}"
-            } finally {
-                _busy.value = false
-            }
-        }
-    }
-
-    // ── Esame orale ────────────────────────────────────────────────────────
-    private val _examTurn = MutableStateFlow<Chat.ChatTurn?>(null)
-    val examTurn: StateFlow<Chat.ChatTurn?> = _examTurn.asStateFlow()
-
-    private val _examHistory = MutableStateFlow<List<Chat.Message>>(emptyList())
-    val examHistory: StateFlow<List<Chat.Message>> = _examHistory.asStateFlow()
-
-    fun examChat(pdf: PdfEntity, question: String, userAnswer: String, weakPoints: List<String>) {
-        viewModelScope.launch {
-            _busy.value = true
-            try {
-                _examHistory.value = _examHistory.value + Chat.Message("user", userAnswer)
-                val pages = container.pdfs.getPages(pdf)
-                val pdfText = pages.joinToString("\u000C")
-                val prompt = container.settings.getExamPrompt()
-                val turn = Chat.examChat(
-                    container.ai, prompt, question, userAnswer,
-                    _examHistory.value, pdf.name, withContext(Dispatchers.Default) { Passages.select(pdfText, "$question $userAnswer") }, weakPoints,
-                )
-                _examTurn.value = turn
-                _examHistory.value = _examHistory.value + Chat.Message(
-                    "assistant", "${turn.feedback}\n\n${turn.next_question}",
-                )
-            } catch (e: Exception) {
-                _message.value = e.message ?: "Errore"
-            } finally {
-                _busy.value = false
-            }
-        }
-    }
-
-    fun examEvaluate(onDone: (Chat.Evaluation) -> Unit) {
-        viewModelScope.launch {
-            _busy.value = true
-            try {
-                val result = Chat.examEvaluate(container.ai, _examHistory.value)
-                onDone(result)
-            } catch (e: Exception) {
-                _message.value = e.message
             } finally {
                 _busy.value = false
             }
@@ -449,6 +414,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                     context.copy(referenceText = evidence(teacherSources)))
                 if (result.answers > 0) container.reviews.update(context.pdfId, context.firstPage, context.lastPage, result)
                 onDone(result)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _message.value = e.message
             } finally {
@@ -486,7 +453,12 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun saveGroqKey(key: String) {
         viewModelScope.launch {
-            container.settings.setGroqApiKey(key)
+            try {
+                container.settings.setGroqApiKey(key)
+            } catch (e: SecretCipher.EncryptionException) {
+                _message.value = e.message
+                return@launch
+            }
             refreshSettings()
             _message.value = "Chiave Groq salvata"
         }
@@ -569,8 +541,12 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun saveProvider(id: String?, name: String, endpoint: String, model: String, keys: List<String>, select: Boolean) {
         viewModelScope.launch {
-            val p = container.settings.saveProvider(id, name, endpoint, model, keys, select)
-            if (select) container.settings.selectProvider(p.id)
+            try {
+                container.settings.saveProvider(id, name, endpoint, model, keys, select)
+            } catch (e: SecretCipher.EncryptionException) {
+                _message.value = e.message
+                return@launch
+            }
             refreshSettings()
             _message.value = "Provider salvato"
         }
@@ -593,11 +569,6 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     fun consumeMessage() { _message.value = null }
 
     fun showMessage(msg: String) { _message.value = msg }
-
-    fun resetExam() {
-        _examHistory.value = emptyList()
-        _examTurn.value = null
-    }
 
     // ── Exam Simulator (Interrogazione) ────────────────────────────────────
     // Stato separato dall'Esame orale di Studio: il simulatore dell'Interrogazione
@@ -652,6 +623,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                     context.copy(referenceText = if (context.firstPage == context.lastPage && context.referenceText.length <= 120000) context.referenceText else evidence(examSources), wholePage = context.firstPage == context.lastPage && context.referenceText.length <= 120000))
                 if (result.answers > 0) container.reviews.update(context.pdfId, context.firstPage, context.lastPage, result)
                 onDone(result)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _message.value = e.message
             } finally {
@@ -678,10 +651,13 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             _busy.value = true
             try {
-                val json = container.backup.export()
-                resolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-                    ?: throw IllegalStateException("Impossibile aprire il file di destinazione")
+                withContext(Dispatchers.IO) {
+                    val output = resolver.openOutputStream(uri, "wt") ?: error("Destinazione non disponibile")
+                    output.use { container.backup.export(it) }
+                }
                 _message.value = "Backup esportato"
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _message.value = "Export fallito: ${e.message}"
             } finally {
@@ -694,12 +670,27 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             _busy.value = true
             try {
-                val json = resolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    ?: throw IllegalStateException("Impossibile leggere il file")
-                container.backup.import(json)
+                withContext(Dispatchers.IO) {
+                    val input = resolver.openInputStream(uri) ?: error("Impossibile leggere il file")
+                    input.use { container.backup.import(it) }
+                }
                 container.pdfs.invalidateAll()
+                _selectedPdf.value = null
+                _sessions.value = emptyList()
+                _chapters.value = emptyList()
+                _resolvedConcepts.value = emptyList()
+                _flashcards.value = emptyList()
+                _recallResult.value = null
+                resetTeacher()
+                setTeacherPdf(null)
+                resetExamSim()
+                container.appScope.launch {
+                    container.pdfs.getAll().filter { it.status == "processing" }.forEach { container.pdfs.parsePdf(it) }
+                }
                 refreshSettings()
                 _message.value = "Backup importato"
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _message.value = "Import fallito: ${e.message}"
             } finally {

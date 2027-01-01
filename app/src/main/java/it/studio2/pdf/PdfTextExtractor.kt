@@ -1,29 +1,28 @@
 package it.studio2.pdf
 
 import android.content.Context
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
-import com.tom_roush.pdfbox.pdmodel.PDDocument
-import com.tom_roush.pdfbox.text.PDFTextStripper
+import android.os.ParcelFileDescriptor
+import io.legere.pdfiumandroid.PdfiumCore
 import java.io.File
 
-/**
- * Estrazione testo PDF con pdfbox-android (porting di pdf_parser.py).
- * Ritorna una stringa per pagina, come la web app.
- */
+/** Estrae una stringa per ogni pagina, preservando l'ordine del documento. */
 object PdfTextExtractor {
-
     fun extractPages(context: Context, file: File): List<String> {
-        PDFBoxResourceLoader.init(context)
-        PDDocument.load(file).use { doc ->
-            val stripper = PDFTextStripper()
-            val pages = mutableListOf<String>()
-            for (i in 1..doc.numberOfPages) {
-                stripper.startPage = i
-                stripper.endPage = i
-                val text = stripper.getText(doc).trim()
-                pages.add(text)
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+            PdfiumCore(context).newDocument(descriptor).use { document ->
+                return (0 until document.getPageCount()).map { index ->
+                    document.openPage(index).use { page ->
+                        page.openTextPage().use { textPage ->
+                            val count = textPage.textPageCountChars()
+                            if (count < 0) throw IllegalStateException("Pagina PDF non leggibile")
+                            if (count == 0) "" else (textPage.textPageGetText(0, count)
+                                ?: throw IllegalStateException("Testo della pagina PDF non disponibile"))
+                                .trimEnd('\u0000').trim()
+                        }
+                    }
+                }
             }
-            return pages
         }
     }
+
 }

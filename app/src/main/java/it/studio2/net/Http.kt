@@ -1,6 +1,12 @@
 package it.studio2.net
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import java.util.concurrent.TimeUnit
 
 /**
@@ -22,5 +28,16 @@ object Http {
             .writeTimeout(120, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
+    }
+}
+
+/** La cancellazione copre sia l'attesa degli header sia la lettura del body. */
+internal suspend fun <T> Call.readResponse(read: (Response) -> T): T = withContext(Dispatchers.IO) {
+    suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        continuation.resumeWith(runCatching {
+            continuation.context.ensureActive()
+            execute().use(read)
+        })
     }
 }

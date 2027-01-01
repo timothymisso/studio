@@ -3,18 +3,21 @@ package it.studio2.data
 import android.content.Context
 import android.net.Uri
 import android.util.LruCache
+import androidx.room.withTransaction
 import it.studio2.data.db.AppDatabase
 import it.studio2.data.db.PagesCodec
 import it.studio2.data.db.PdfEntity
 import it.studio2.pdf.PdfTextExtractor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
 /**
- * Gestione PDF — import (copia in storage interno + parsing pdfbox in background),
+ * Gestione PDF — import (copia in storage interno + parsing PDFium in background),
  * elenco, pagine, eliminazione. Porting di app.py (api_upload_pdf + parse).
  */
 class PdfRepository(
@@ -28,9 +31,8 @@ class PdfRepository(
      * Evita di decomprimere + parsare l'intero documento a ogni turno di chat
      * o valutazione: il testo viene decompresso una sola volta per PDF.
      */
-    private val pagesCache = object : LruCache<String, List<String>>(16) {
-        override fun sizeOf(key: String, value: List<String>): Int = 1
-    }
+    private data class CachedPages(val path: String?, val pages: List<String>)
+    private val pagesCache = LruCache<String, CachedPages>(16)
 
     fun observeAll(): Flow<List<PdfEntity>> = dao.observeAll()
 
@@ -41,17 +43,17 @@ class PdfRepository(
     suspend fun getByName(name: String): PdfEntity? = dao.getByName(name)
 
     fun getPages(pdf: PdfEntity): List<String> {
-        pagesCache.get(pdf.id)?.let { return it }
+        pagesCache.get(pdf.id)?.takeIf { it.path == pdf.fileUri }?.let { return it.pages }
         val pages = PagesCodec.decompress(pdf.pages)
         // Cache solo i PDF già pronti: quelli in "processing" hanno pagine vuote.
         if (pdf.status == "ready" && pages.isNotEmpty()) {
-            pagesCache.put(pdf.id, pages)
+            pagesCache.put(pdf.id, CachedPages(pdf.fileUri, pages))
         }
         return pages
     }
 
     /** Invalida la cache delle pagine di un PDF (dopo parsing o modifica). */
-    fun invalidatePages(pdfId: String) = pagesCache.remove(pdfId)
+    private fun invalidatePages(pdfId: String) { pagesCache.remove(pdfId) }
 
     /** Svuota completamente la cache delle pagine (dopo un import di backup). */
     fun invalidateAll() = pagesCache.evictAll()
@@ -67,21 +69,34 @@ class PdfRepository(
             .ifBlank { "document.pdf" }
 
         val target = File(context.filesDir, "pdfs").apply { mkdirs() }
-        val destFile = File(target, "$id-$safeName")
+        val destFile = File(target, "$id.pdf")
+        var committed = false
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                destFile.outputStream().use { output -> input.copyTo(output) }
+            } ?: error("Impossibile aprire il file selezionato")
 
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            destFile.outputStream().use { output -> input.copyTo(output) }
-        } ?: throw IllegalStateException("Impossibile aprire il file selezionato")
-
-        val entity = PdfEntity(
-            id = id,
-            name = safeName,
-            status = "processing",
-            savedAt = java.time.Instant.now().toString(),
-            fileUri = destFile.absolutePath,
-        )
-        dao.upsert(entity)
-        entity
+            withContext(NonCancellable) {
+                db.withTransaction {
+                    val names = dao.names().toSet()
+                    val stem = safeName.substringBeforeLast('.')
+                    val extension = safeName.removePrefix(stem)
+                    var name = safeName
+                    var suffix = 2
+                    while (name in names) name = "$stem (${suffix++})$extension"
+                    val entity = PdfEntity(
+                        id = id,
+                        name = name,
+                        savedAt = java.time.Instant.now().toString(),
+                        fileUri = destFile.absolutePath,
+                    )
+                    dao.upsert(entity)
+                    entity
+                }.also { committed = true }
+            }
+        } finally {
+            if (!committed) destFile.delete()
+        }
     }
 
     /** Parsing del PDF e salvataggio pagine (da lanciare in background). */
@@ -90,34 +105,28 @@ class PdfRepository(
             val file = File(entity.fileUri ?: throw IllegalStateException("File mancante"))
             val pages = PdfTextExtractor.extractPages(context, file)
             val compressed = PagesCodec.compress(pages)
-            dao.updateParsed(entity.id, "ready", pages.size, compressed)
+            if (dao.updateParsed(entity.id, "ready", pages.size, compressed, entity.fileUri) == 0) return@withContext
             // Pre-carica le pagine appena parse in cache: il primo accesso dall'UI
             // (guida studio / chat) non deve più decomprimere sulla UI thread.
-            if (pages.isNotEmpty()) pagesCache.put(entity.id, pages)
+            if (pages.isNotEmpty()) pagesCache.put(entity.id, CachedPages(entity.fileUri, pages))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            dao.updateParsed(entity.id, "error", 0, "[]")
+            dao.updateParsed(entity.id, "error", 0, "[]", entity.fileUri)
             invalidatePages(entity.id)
         }
     }
 
-    suspend fun delete(id: String) {
-        val pdf = dao.getById(id) ?: return
-        val pdfName = pdf.name
+    suspend fun delete(id: String) = withContext(Dispatchers.IO) {
+        val file = db.withTransaction {
+            val pdf = dao.getById(id) ?: return@withTransaction null
+            db.flashcardDao().deleteAttemptsForPdf(id)
+            db.settingDao().delete(Reviews.key(id))
+            dao.deleteById(id)
+            pdf.fileUri?.takeUnless { dao.hasFile(it) }?.let(::File)
+        }
         invalidatePages(id)
-
-        // 1. Elimina il file PDF dal disco
-        pdf.fileUri?.let { runCatching { File(it).delete() } }
-
-        // 2. Elimina tutto il contenuto correlato (cascata completa)
-        db.sessionDao().deleteForPdf(pdfName)          // sessioni + punti deboli (derivati)
-        db.chapterDao().deleteForPdf(pdfName)          // capitoli
-        db.studiedRangeDao().deleteForPdf(pdfName)     // intervalli studiati
-        db.flashcardDao().deleteAttemptsForPdf(pdfName) // tentativi flashcard
-        db.flashcardDao().deleteForPdf(pdfName)        // flashcard
-        db.resolvedConceptDao().deleteForPdf(pdfName)  // concetti risolti
-
-        // 3. Elimina il PDF dal database
-        dao.deleteById(id)
+        if (file?.parentFile == File(context.filesDir, "pdfs")) file.delete()
     }
 
     fun getTextForRange(pdf: PdfEntity, pageRange: String, separator: String = "\n\n"): String {

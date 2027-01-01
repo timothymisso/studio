@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -12,8 +13,14 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface PdfDao {
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsert(pdf: PdfEntity)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM pdfs WHERE file_uri = :path)")
+    suspend fun hasFile(path: String): Boolean
+
+    @Query("SELECT name FROM pdfs")
+    suspend fun names(): List<String>
 
     @Query("SELECT * FROM pdfs ORDER BY saved_at DESC")
     fun observeAll(): Flow<List<PdfEntity>>
@@ -27,8 +34,8 @@ interface PdfDao {
     @Query("SELECT * FROM pdfs WHERE name = :name LIMIT 1")
     suspend fun getByName(name: String): PdfEntity?
 
-    @Query("UPDATE pdfs SET status = :status, total_pages = :totalPages, pages = :pages WHERE id = :id")
-    suspend fun updateParsed(id: String, status: String, totalPages: Int, pages: String)
+    @Query("UPDATE pdfs SET status = :status, total_pages = :totalPages, pages = :pages WHERE id = :id AND file_uri IS :path")
+    suspend fun updateParsed(id: String, status: String, totalPages: Int, pages: String, path: String?): Int
 
     @Query("DELETE FROM pdfs WHERE id = :id")
     suspend fun deleteById(id: String)
@@ -45,23 +52,23 @@ interface SessionDao {
     @Query("SELECT * FROM sessions WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): SessionEntity?
 
-    @Query("SELECT * FROM sessions WHERE pdf_name = :pdfName ORDER BY created_at DESC")
-    suspend fun getForPdf(pdfName: String): List<SessionEntity>
+    @Query("SELECT * FROM sessions WHERE pdf_id = :pdfId ORDER BY created_at DESC")
+    suspend fun getForPdf(pdfId: String): List<SessionEntity>
 
     @Query("SELECT * FROM sessions ORDER BY created_at DESC")
     suspend fun getAll(): List<SessionEntity>
 
-    @Query("SELECT COUNT(*) FROM sessions WHERE pdf_name = :pdfName")
-    suspend fun countForPdf(pdfName: String): Int
+    @Query("SELECT COUNT(*) FROM sessions WHERE pdf_id = :pdfId")
+    suspend fun countForPdf(pdfId: String): Int
 
-    @Query("SELECT * FROM sessions WHERE pdf_name = :pdfName ORDER BY created_at DESC LIMIT :limit")
-    suspend fun getForPdfLimit(pdfName: String, limit: Int): List<SessionEntity>
+    @Query("SELECT * FROM sessions WHERE pdf_id = :pdfId ORDER BY created_at DESC LIMIT :limit")
+    suspend fun getForPdfLimit(pdfId: String, limit: Int): List<SessionEntity>
 
     @Query("DELETE FROM sessions WHERE id = :id")
     suspend fun deleteById(id: String)
 
-    @Query("DELETE FROM sessions WHERE pdf_name = :pdfName")
-    suspend fun deleteForPdf(pdfName: String)
+    @Query("DELETE FROM sessions WHERE pdf_id = :pdfId")
+    suspend fun deleteForPdf(pdfId: String)
 
     @Query("DELETE FROM sessions")
     suspend fun deleteAll()
@@ -72,8 +79,8 @@ interface ChapterDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(chapters: List<ChapterEntity>)
 
-    @Query("SELECT * FROM chapters WHERE pdf_name = :pdfName ORDER BY from_page")
-    suspend fun getForPdf(pdfName: String): List<ChapterEntity>
+    @Query("SELECT * FROM chapters WHERE pdf_id = :pdfId ORDER BY from_page")
+    suspend fun getForPdf(pdfId: String): List<ChapterEntity>
 
     @Query("SELECT * FROM chapters ORDER BY from_page")
     suspend fun getAll(): List<ChapterEntity>
@@ -81,8 +88,8 @@ interface ChapterDao {
     @Query("DELETE FROM chapters WHERE id = :id")
     suspend fun deleteById(id: String)
 
-    @Query("DELETE FROM chapters WHERE pdf_name = :pdfName")
-    suspend fun deleteForPdf(pdfName: String)
+    @Query("DELETE FROM chapters WHERE pdf_id = :pdfId")
+    suspend fun deleteForPdf(pdfId: String)
 
     @Query("DELETE FROM chapters")
     suspend fun deleteAll()
@@ -93,14 +100,14 @@ interface StudiedRangeDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(range: StudiedRangeEntity)
 
-    @Query("SELECT * FROM studied_ranges WHERE pdf_name = :pdfName ORDER BY studied_at")
-    suspend fun getForPdf(pdfName: String): List<StudiedRangeEntity>
+    @Query("SELECT * FROM studied_ranges WHERE pdf_id = :pdfId ORDER BY studied_at")
+    suspend fun getForPdf(pdfId: String): List<StudiedRangeEntity>
 
     @Query("SELECT * FROM studied_ranges ORDER BY studied_at")
     suspend fun getAll(): List<StudiedRangeEntity>
 
-    @Query("DELETE FROM studied_ranges WHERE pdf_name = :pdfName")
-    suspend fun deleteForPdf(pdfName: String)
+    @Query("DELETE FROM studied_ranges WHERE pdf_id = :pdfId")
+    suspend fun deleteForPdf(pdfId: String)
 
     @Query("DELETE FROM studied_ranges")
     suspend fun deleteAll()
@@ -144,32 +151,32 @@ interface FlashcardDao {
     @Insert
     suspend fun insertAll(flashcards: List<FlashcardEntity>)
 
-    @Query("SELECT * FROM flashcards WHERE pdf_name = :pdfName ORDER BY created_at DESC")
-    suspend fun getForPdf(pdfName: String): List<FlashcardEntity>
+    @Query("SELECT * FROM flashcards WHERE pdf_id = :pdfId ORDER BY created_at DESC")
+    suspend fun getForPdf(pdfId: String): List<FlashcardEntity>
 
-    @Query("SELECT * FROM flashcards WHERE pdf_name = :pdfName AND concept IN (:concepts)")
-    suspend fun getByConcepts(pdfName: String, concepts: List<String>): List<FlashcardEntity>
+    @Query("SELECT * FROM flashcards WHERE pdf_id = :pdfId AND concept IN (:concepts)")
+    suspend fun getByConcepts(pdfId: String, concepts: List<String>): List<FlashcardEntity>
 
     @Query("SELECT * FROM flashcards ORDER BY created_at DESC")
     suspend fun getAll(): List<FlashcardEntity>
 
-    @Query("SELECT COUNT(*) FROM flashcards WHERE pdf_name = :pdfName")
-    suspend fun countForPdf(pdfName: String): Int
+    @Query("SELECT COUNT(*) FROM flashcards WHERE pdf_id = :pdfId")
+    suspend fun countForPdf(pdfId: String): Int
 
-    @Query("DELETE FROM flashcards WHERE pdf_name = :pdfName AND concept IN (:concepts)")
-    suspend fun deleteForConcepts(pdfName: String, concepts: List<String>)
+    @Query("DELETE FROM flashcards WHERE pdf_id = :pdfId AND concept IN (:concepts)")
+    suspend fun deleteForConcepts(pdfId: String, concepts: List<String>)
 
     @Query("DELETE FROM flashcards WHERE id = :id")
-    suspend fun deleteById(id: Long)
+    suspend fun deleteById(id: Int)
 
-    @Query("DELETE FROM flashcards WHERE pdf_name = :pdfName")
-    suspend fun deleteForPdf(pdfName: String)
+    @Query("DELETE FROM flashcards WHERE pdf_id = :pdfId")
+    suspend fun deleteForPdf(pdfId: String)
 
     @Query("DELETE FROM flashcards")
     suspend fun deleteAll()
 
-    @Query("DELETE FROM flashcard_attempts WHERE flashcard_id IN (SELECT id FROM flashcards WHERE pdf_name = :pdfName)")
-    suspend fun deleteAttemptsForPdf(pdfName: String)
+    @Query("DELETE FROM flashcard_attempts WHERE flashcard_id IN (SELECT id FROM flashcards WHERE pdf_id = :pdfId)")
+    suspend fun deleteAttemptsForPdf(pdfId: String)
 
     @Insert
     suspend fun insertAttempt(attempt: FlashcardAttemptEntity)
@@ -189,17 +196,17 @@ interface ResolvedConceptDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(concept: ResolvedConceptEntity)
 
-    @Query("SELECT * FROM resolved_concepts WHERE pdf_name = :pdfName")
-    suspend fun getForPdf(pdfName: String): List<ResolvedConceptEntity>
+    @Query("SELECT * FROM resolved_concepts WHERE pdf_id = :pdfId")
+    suspend fun getForPdf(pdfId: String): List<ResolvedConceptEntity>
 
     @Query("SELECT * FROM resolved_concepts")
     suspend fun getAll(): List<ResolvedConceptEntity>
 
-    @Query("DELETE FROM resolved_concepts WHERE pdf_name = :pdfName AND concept_key = :conceptKey")
-    suspend fun delete(pdfName: String, conceptKey: String)
+    @Query("DELETE FROM resolved_concepts WHERE pdf_id = :pdfId AND concept_key = :conceptKey")
+    suspend fun delete(pdfId: String, conceptKey: String)
 
-    @Query("DELETE FROM resolved_concepts WHERE pdf_name = :pdfName")
-    suspend fun deleteForPdf(pdfName: String)
+    @Query("DELETE FROM resolved_concepts WHERE pdf_id = :pdfId")
+    suspend fun deleteForPdf(pdfId: String)
 
     @Query("DELETE FROM resolved_concepts")
     suspend fun deleteAll()
@@ -220,23 +227,5 @@ interface SettingDao {
     suspend fun delete(key: String)
 
     @Query("DELETE FROM settings")
-    suspend fun deleteAll()
-}
-
-@Dao
-interface ApiKeyStateDao {
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsert(state: ApiKeyStateEntity)
-
-    @Query("SELECT * FROM api_key_states WHERE provider_id = :providerId")
-    suspend fun getForProvider(providerId: String): List<ApiKeyStateEntity>
-
-    @Query("SELECT * FROM api_key_states")
-    suspend fun getAll(): List<ApiKeyStateEntity>
-
-    @Query("DELETE FROM api_key_states WHERE provider_id = :providerId")
-    suspend fun deleteForProvider(providerId: String)
-
-    @Query("DELETE FROM api_key_states")
     suspend fun deleteAll()
 }

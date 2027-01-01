@@ -3,22 +3,24 @@ package it.studio2.audio
 import android.content.Context
 import android.util.Log
 import it.studio2.net.Http
+import it.studio2.net.readResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 import java.io.InputStream
-import java.util.zip.ZipInputStream
 import java.security.MessageDigest
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import java.util.zip.ZipInputStream
 
 /** Ogni modello ha una cartella e uno stato di download indipendenti. */
 class WhisperModelStore(private val context: Context, val model: WhisperModel) {
@@ -57,12 +59,12 @@ class WhisperModelStore(private val context: Context, val model: WhisperModel) {
     fun modelReady() = model.ready(context)
 
     fun refreshState() {
-        if (job?.isActive == true) return
+        if (job?.isCompleted == false) return
         _state.value = if (modelReady()) State.Ready else State.Idle
     }
 
     fun download(scope: CoroutineScope) {
-        if (job?.isActive == true) return
+        if (job?.isCompleted == false) return
         if (modelReady()) {
             _state.value = State.Ready
             return
@@ -81,14 +83,22 @@ class WhisperModelStore(private val context: Context, val model: WhisperModel) {
                 _state.value = if (modelReady()) State.Ready else State.Idle
                 throw e
             } catch (e: Exception) {
+                if (!currentCoroutineContext().isActive) {
+                    _state.value = if (modelReady()) State.Ready else State.Idle
+                    throw CancellationException("Download annullato", e)
+                }
                 Log.e(TAG, "Download modello Whisper locale fallito", e)
                 _state.value = State.Error(e.message ?: "Download non riuscito")
             }
         }
     }
 
+    fun cancelDownload() {
+        job?.cancel()
+    }
+
     fun delete() {
-        if (job?.isActive == true) return
+        if (job?.isCompleted == false) return
         dir.deleteRecursively()
         _state.value = State.Idle
     }
@@ -100,17 +110,18 @@ class WhisperModelStore(private val context: Context, val model: WhisperModel) {
             "5359861c739e955e79d9a303bcbc70fb988958b1/$name"
         check(dir.isDirectory || dir.mkdirs()) { "Cartella del modello non scrivibile." }
         val tmp = File(dir, "$name.part")
+        val context = currentCoroutineContext()
         val digest = MessageDigest.getInstance("SHA-256")
         _state.value = State.Downloading(0, expected)
         try {
-            Http.client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            Http.client.newCall(Request.Builder().url(url).build()).readResponse { response ->
                 check(response.isSuccessful) { "Download fallito (HTTP ${response.code})." }
                 val input = checkNotNull(response.body).byteStream()
                 val buffer = ByteArray(128 * 1024)
                 var total = 0L
                 tmp.outputStream().buffered().use { output ->
                     while (true) {
-                        currentCoroutineContext().ensureActive()
+                        context.ensureActive()
                         val size = input.read(buffer)
                         if (size < 0) break
                         total += size
@@ -125,58 +136,64 @@ class WhisperModelStore(private val context: Context, val model: WhisperModel) {
             check(tmp.length() == expected && hash == model.sha256) {
                 "Modello incompleto o danneggiato. Riprova il download."
             }
+            context.ensureActive()
             check(tmp.renameTo(File(dir, name))) { "Impossibile salvare il modello." }
         } finally {
             tmp.delete()
         }
     }
 
-    private fun downloadAndExtract() {
-        val dir = dir
-        val tmpDir = File(dir, ".tmp")
-        if (dir.exists()) dir.deleteRecursively()
-        tmpDir.mkdirs()
-        if (!tmpDir.isDirectory) throw IllegalStateException("Spazio insufficiente o cartella non scrivibile")
-
-        val request = Request.Builder().url(modelUrl).build()
-        Http.client.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("Download modello fallito (HTTP ${resp.code})")
-            }
-            val body = resp.body ?: throw IllegalStateException("Risposta vuota dal server")
-            val total = body.contentLength().takeIf { it > 0 } ?: 825_757_593L
-            val counting = CountingInputStream(body.byteStream())
-            ZipInputStream(counting).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    if (entry.isDirectory) continue
-                    val localName = entryMap.entries.firstOrNull { entry.name.endsWith(it.key) }?.value
-                    if (localName == null) {
-                        // Entry non necessaria: ZipInputStream salta i dati al successivo nextEntry.
-                        _state.value = State.Downloading(counting.count, total)
-                        continue
+    private suspend fun downloadAndExtract() {
+        val destination = dir
+        val staging = File(destination.parentFile, destination.name + ".part")
+        if (staging.exists()) check(staging.deleteRecursively())
+        check(staging.mkdirs()) { "Cartella del modello non scrivibile." }
+        try {
+            val request = Request.Builder().url(modelUrl).build()
+            val jobContext = currentCoroutineContext()
+            Http.client.newCall(request).readResponse { response ->
+                check(response.isSuccessful) { "Download modello fallito (HTTP ${response.code})" }
+                val body = checkNotNull(response.body)
+                val total = body.contentLength().takeIf { it > 0 } ?: 825_757_593L
+                val counting = CountingInputStream(body.byteStream())
+                ZipInputStream(counting).use { zip ->
+                    val buffer = ByteArray(256 * 1024)
+                    while (true) {
+                        jobContext.ensureActive()
+                        val entry = zip.nextEntry ?: break
+                        val name = entryMap.entries.firstOrNull { entry.name.endsWith(it.key) }?.value ?: continue
+                        val expected = model.requiredSizes.getValue(name)
+                        val file = File(staging, name)
+                        check(file.createNewFile()) { "File duplicato nel pacchetto" }
+                        file.outputStream().use { output ->
+                            var written = 0L
+                            while (true) {
+                                jobContext.ensureActive()
+                                val count = zip.read(buffer)
+                                if (count < 0) break
+                                written += count
+                                check(written <= expected) { "Dimensione inattesa del modello" }
+                                output.write(buffer, 0, count)
+                                _state.value = State.Downloading(counting.count, total)
+                            }
+                        }
                     }
-                    _state.value = State.Extracting
-                    val out = File(tmpDir, localName)
-                    out.outputStream().use { os -> zip.copyTo(os, 256 * 1024) }
-                    val expected = model.requiredSizes[localName] ?: 0L
-                    if (expected > 0 && out.length() != expected) {
-                        throw IllegalStateException("File \"$localName\" corrotto o incompleto (${out.length()} byte)")
-                    }
-                    out.renameTo(File(dir, localName))
-                    _state.value = State.Downloading(counting.count, total)
                 }
             }
-        }
-        // Wrapper ONNX con I/O float, presi dagli asset dell'APK.
-        for (name in listOf("encoder.onnx", "decoder.onnx")) {
-            context.assets.open("whisper/model/$name").use { ins ->
-                File(dir, name).outputStream().use { os -> ins.copyTo(os, 64 * 1024) }
+            _state.value = State.Extracting
+            for (name in listOf("encoder.onnx", "decoder.onnx")) {
+                context.assets.open("whisper/model/$name").use { input ->
+                    File(staging, name).outputStream().use { input.copyTo(it) }
+                }
             }
-        }
-        tmpDir.deleteRecursively()
-        if (!modelReady()) {
-            throw IllegalStateException("Il pacchetto scaricato non contiene i file attesi")
+            check(model.requiredSizes.all { (name, size) -> File(staging, name).length() == size }) {
+                "Pacchetto Whisper incompleto o danneggiato"
+            }
+            jobContext.ensureActive()
+            if (destination.exists()) check(destination.deleteRecursively())
+            check(staging.renameTo(destination)) { "Impossibile salvare il modello." }
+        } finally {
+            staging.deleteRecursively()
         }
     }
 

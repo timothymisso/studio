@@ -14,11 +14,18 @@ data class Review(val topic: String, val first: Int, val last: Int,
 
 class Reviews(private val settings: SettingsRepository) {
     private val lock = Mutex()
-    private fun key(id: String) = "oral_reviews_$id"
-    suspend fun read(id: String): List<Review> =
-        Json.decodeFromString<List<Review>>(settings.get(key(id), "[]")).sortedBy { it.due }
+    companion object {
+        internal fun key(id: String) = "oral_reviews_$id"
+    }
 
-    suspend fun clear(id: String) = settings.save(key(id), "[]")
+    suspend fun read(id: String): List<Review> {
+        val raw = settings.get(key(id), "[]")
+        return try {
+            Json.decodeFromString<List<Review>>(raw).sortedBy { it.due }
+        } catch (_: IllegalArgumentException) {
+            emptyList()
+        }
+    }
 
     suspend fun update(id: String, first: Int, last: Int, result: Chat.Evaluation) = lock.withLock {
         val today = LocalDate.now().toEpochDay()

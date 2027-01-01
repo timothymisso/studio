@@ -1,6 +1,7 @@
 package it.studio2.audio
 
 import it.studio2.net.Http
+import it.studio2.net.readResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -43,7 +44,7 @@ object GroqStt {
         model: String = MODEL_AUTO,
         prompt: String = "",
     ): String = withContext(Dispatchers.IO) {
-        // Content-type in base all'estensione (il registratore produce M4A/AAC).
+        // Content-type in base all'estensione (il registratore produce WAV).
         val mime = if (filename.endsWith(".webm", ignoreCase = true)) "audio/webm"
         else if (filename.endsWith(".mp3", ignoreCase = true)) "audio/mpeg"
         else if (filename.endsWith(".wav", ignoreCase = true)) "audio/wav"
@@ -71,7 +72,7 @@ object GroqStt {
             .post(body)
             .build()
 
-        http.newCall(request).execute().use { resp ->
+        http.newCall(request).readResponse { resp ->
             if (!resp.isSuccessful) {
                 val detail = resp.body?.string()?.take(300) ?: ""
                 val hint = when (resp.code) {
@@ -84,7 +85,7 @@ object GroqStt {
                 throw GroqException("Groq HTTP ${resp.code}: $detail", hint)
             }
             val text = resp.body?.string() ?: ""
-            return@withContext Json.parseToJsonElement(text).jsonObject["text"]?.jsonPrimitive?.content ?: ""
+            Json.parseToJsonElement(text).jsonObject["text"]?.jsonPrimitive?.content ?: ""
         }
     }
 }

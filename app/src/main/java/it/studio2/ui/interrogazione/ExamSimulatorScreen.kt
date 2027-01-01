@@ -109,8 +109,8 @@ import kotlinx.coroutines.isActive
 @Composable
 fun ExamSimulatorScreen(vm: AppViewModel) {
     val pdfs by vm.pdfs.collectAsStateWithLifecycle()
-    val chapters by vm.chapters.collectAsStateWithLifecycle()
-    val sessions by vm.sessions.collectAsStateWithLifecycle()
+    val allChapters by vm.chapters.collectAsStateWithLifecycle()
+    val historySessions by vm.sessions.collectAsStateWithLifecycle()
     val history by vm.examSimHistory.collectAsStateWithLifecycle()
     val turn by vm.examSimTurn.collectAsStateWithLifecycle()
     val busy by vm.examSimBusy.collectAsStateWithLifecycle()
@@ -149,6 +149,8 @@ fun ExamSimulatorScreen(vm: AppViewModel) {
     var replay by remember { mutableIntStateOf(0) }
 
     val selectedPdf = pdfs.firstOrNull { it.id == selectedPdfId }
+    val chapters = allChapters.filter { it.pdfId == selectedPdf?.id }
+    val sessions = historySessions.filter { it.session.pdfId == selectedPdf?.id }
 
     val heatmap = remember(selectedPdf, sessions) {
         val pdf = selectedPdf ?: return@remember emptyList<StudyRepository.HeatmapCell>()
@@ -161,7 +163,7 @@ fun ExamSimulatorScreen(vm: AppViewModel) {
     val resolved by vm.resolvedConcepts.collectAsStateWithLifecycle()
     val weakPoints = remember(sessions, first, last, selectedPdf, resolved) {
         val relevant = sessions.map { it.session }.filter {
-            it.pdfName == selectedPdf?.name && (it.pageRange.substringBefore("-").toIntOrNull() ?: 0) >= first &&
+            (it.pageRange.substringBefore("-").toIntOrNull() ?: 0) >= first &&
                 (it.pageRange.substringAfter("-").toIntOrNull() ?: Int.MAX_VALUE) <= last
         }
         vm.containerRef.study.getWeakPoints(relevant).map { it.concept }.filter { it.lowercase() !in resolved }
@@ -180,9 +182,9 @@ fun ExamSimulatorScreen(vm: AppViewModel) {
 
     LaunchedEffect(selectedPdfId) {
         if (selectedPdf != null) {
-            vm.refreshResolved(selectedPdf.name)
-            vm.refreshChapters(selectedPdf.name)
-            vm.refreshSessions(selectedPdf.name)
+            vm.refreshResolved(selectedPdf.id)
+            vm.refreshChapters(selectedPdf.id)
+            vm.refreshSessions(selectedPdf.id)
         }
     }
 
@@ -488,6 +490,7 @@ fun ExamSimulatorScreen(vm: AppViewModel) {
                         draftText = draftText,
                         micLevel = micLevel,
                         audioEnabled = settings.audioEnabled,
+                        ttsSpeed = settings.ttsSpeed,
                         onToggleOral = {
                             if (oralMode) {
                                 stopOral()
@@ -552,8 +555,8 @@ private fun ExamSetupPanel(
 ) {
     val selectedPdf = pdfs.firstOrNull { it.id == selectedPdfId }
     var voice by remember { mutableStateOf(false) }
-    val selectedChapter = chapters.firstOrNull { it.id == selectedChapterId && it.pdfName == selectedPdf?.name }
-    val available = chapters.filter { it.pdfName == selectedPdf?.name }
+    val selectedChapter = chapters.firstOrNull { it.id == selectedChapterId && it.pdfId == selectedPdf?.id }
+    val available = chapters.filter { it.pdfId == selectedPdf?.id }
     var mode by remember(selectedPdfId) { mutableStateOf(when {
         selectedPage != null -> "Pagina"
         selectedChapter != null -> "Capitolo"
@@ -714,6 +717,7 @@ private fun ExamConversationPanel(
     draftText: String,
     micLevel: Float,
     audioEnabled: Boolean,
+    ttsSpeed: Float,
     onToggleOral: () -> Unit,
     onReplay: () -> Unit,
     onToggleSpeaker: () -> Unit,
@@ -787,7 +791,7 @@ private fun ExamConversationPanel(
                             IconButton(onClick = onReplay, enabled = audioEnabled && !preparingOrSpeaking && !recording && !sttBusy && !busy) {
                                 Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Riascolta la domanda")
                             }
-                        } else it.studio2.ui.ListenButton(text = turn.next_question, audioEnabled = audioEnabled, ttsSpeed = 1.2f)
+                        } else it.studio2.ui.ListenButton(text = turn.next_question, audioEnabled = audioEnabled, ttsSpeed = ttsSpeed)
                     }
                 }
             }
