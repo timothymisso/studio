@@ -1,0 +1,21 @@
+# Build outputs, caches and machine-specific files
+build/
+.gradle/
+.kotlin/
+local.properties
+*.apk
+*.aab
+captures/
+.cxx/
+.idea/
+*.iml
+
+# Secrets and signing material
+*.jks
+*.keystore
+keystore.properties
+
+# Local backups and OS files
+studio2-backup*.json
+.DS_Store
+Thumbs.db

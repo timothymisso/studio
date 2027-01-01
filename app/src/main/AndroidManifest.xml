@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Il plugin QNN dichiara minSdk 27: è usato solo per la trascrizione locale
+         sperimentale su Snapdragon 8 Elite; il resto dell'app resta compatibile da API 26. -->
+    <uses-sdk tools:overrideLibrary="ai.onnxruntime.qnnpluginep" />
+
+    <!-- Chiamate dirette a Gemini / OpenAI-compatible / Groq / gTTS -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Registrazione vocale per lo STT (recall parlato) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <application
+        android:name=".StudioApplication"
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Studio2">
+
+        <!-- QNN HTP (Whisper locale): lo stub V79 carica libcdsprpc.so, che da
+             Android 12 va dichiarata per essere visibile al linker namespace. -->
+        <uses-native-library
+            android:name="libcdsprpc.so"
+            android:required="false" />
+        <uses-native-library
+            android:name="libOpenCL.so"
+            android:required="false" />
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>
