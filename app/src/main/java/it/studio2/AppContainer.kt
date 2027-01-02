@@ -3,6 +3,7 @@ package it.studio2
 import android.content.Context
 import it.studio2.ai.AiClient
 import it.studio2.data.BackupRepository
+import it.studio2.data.CloudBackupRepository
 import it.studio2.data.FlashcardRepository
 import it.studio2.data.PdfRepository
 import it.studio2.data.SettingsRepository
@@ -75,6 +76,8 @@ class AppContainer(context: Context) {
     val flashcards: FlashcardRepository = FlashcardRepository(db, ai)
 
     val backup: BackupRepository = BackupRepository(context, db)
+
+    val cloud: CloudBackupRepository = CloudBackupRepository(context, backup, settings)
 
     /** Inizializzazione: seed provider di default. Da chiamare una volta (sospendibile). */
     suspend fun initialize() {

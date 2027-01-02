@@ -74,8 +74,12 @@ import it.studio2.audio.TtsPlayer
 import it.studio2.audio.VoiceRecorder
 import it.studio2.data.StudyRepository
 import it.studio2.ui.AppViewModel
+import it.studio2.ui.components.ConversationBubble
+import it.studio2.ui.components.ConversationText
+import androidx.compose.foundation.layout.PaddingValues
 import it.studio2.ui.components.CircleActionButton
 import it.studio2.ui.components.Pill
+import it.studio2.ui.components.ChoiceRow
 import it.studio2.ui.components.SelectionChip
 import it.studio2.ui.components.StudioCard
 import it.studio2.ui.components.VoiceDraft
@@ -343,7 +347,7 @@ fun InsegnanteScreen(vm: AppViewModel) {
             Text("Insegnante", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = LocalStudioColors.current.textHi)
             Text("Docente per la ripetizione. Scegli modalità testuale o vocale.", style = MaterialTheme.typography.bodyMedium, color = LocalStudioColors.current.textMid)
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceRow {
                 SelectionChip("Testuale", mode == "testo", { exitVoiceMode() })
                 SelectionChip("Vocale", mode == "voce", {
                     if (hasMicPermission()) {
@@ -365,7 +369,7 @@ fun InsegnanteScreen(vm: AppViewModel) {
                 } else {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         pdfs.forEach { p ->
-                            SelectionChip(p.name.take(30), pdfId == p.id, { vm.setTeacherPdf(p.id); evaluation = null })
+                            SelectionChip(p.name, pdfId == p.id, { vm.setTeacherPdf(p.id); evaluation = null })
                         }
                     }
                 }
@@ -373,7 +377,7 @@ fun InsegnanteScreen(vm: AppViewModel) {
                     Spacer(Modifier.height(16.dp))
                     Text("Capitolo", fontWeight = FontWeight.Bold, color = LocalStudioColors.current.textHi)
                     Spacer(Modifier.height(6.dp))
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ChoiceRow {
                         SelectionChip("Tutto il PDF", chapterId == null && selectedPage == null, {
                             vm.setTeacherChapter(null)
                             selectedPage = null
@@ -397,7 +401,7 @@ fun InsegnanteScreen(vm: AppViewModel) {
                         }
                     }
                     Spacer(Modifier.height(16.dp))
-                    Button(enabled = !busy, onClick = { sendText("Inizio sessione") }, colors = ButtonDefaults.buttonColors(containerColor = LocalStudioColors.current.primary)) {
+                    Button(shape = MaterialTheme.shapes.small, enabled = !busy, onClick = { sendText("Inizio sessione") }, colors = ButtonDefaults.buttonColors(containerColor = LocalStudioColors.current.primary)) {
                         Text(if (busy) "Preparazione…" else "Inizia sessione")
                     }
                 }
@@ -452,7 +456,7 @@ fun InsegnanteScreen(vm: AppViewModel) {
         }
 
         if (evaluation != null) {
-            Button(onClick = {
+            Button(shape = MaterialTheme.shapes.small, onClick = {
                 vm.cancelTeacherSession()
                 evaluation = null
                 answer = ""
@@ -465,30 +469,13 @@ fun InsegnanteScreen(vm: AppViewModel) {
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
                 state = chatList,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(history) { msg ->
-                    val isUser = msg.role == "user"
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (isUser) LocalStudioColors.current.primary.copy(alpha = 0.16f) else LocalStudioColors.current.surfaceHi,
-                            modifier = Modifier.widthIn(max = 300.dp),
-                        ) {
-                            Column(Modifier.padding(10.dp)) {
-                                Text(
-                                    if (isUser) "Tu" else "Docente",
-                                    fontWeight = FontWeight.Bold,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (isUser) LocalStudioColors.current.textMid else LocalStudioColors.current.primary,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(msg.content.trim(), color = LocalStudioColors.current.textHi)
-                            }
-                        }
+                    val fromStudent = msg.role == "user"
+                    ConversationBubble(if (fromStudent) "Tu" else "Docente", fromStudent) {
+                        ConversationText(msg.content, fromStudent)
                     }
                 }
             }
@@ -510,7 +497,7 @@ fun InsegnanteScreen(vm: AppViewModel) {
                         Spacer(Modifier.width(4.dp))
                         Text("Annulla sessione", color = LocalStudioColors.current.textMid)
                     }
-                    OutlinedButton(onClick = { endSession() }, enabled = !busy) {
+                    OutlinedButton(shape = MaterialTheme.shapes.small, onClick = { endSession() }, enabled = !busy) {
                         Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Concludi e valuta")
@@ -527,6 +514,7 @@ fun InsegnanteScreen(vm: AppViewModel) {
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
+                            shape = MaterialTheme.shapes.small,
                             onClick = { sendText(answer) },
                             enabled = answer.isNotBlank() && !busy,
                             colors = ButtonDefaults.buttonColors(containerColor = LocalStudioColors.current.primary),
@@ -609,7 +597,7 @@ fun InsegnanteScreen(vm: AppViewModel) {
                             VoiceDraft(draftText)
                         }
                         Spacer(Modifier.height(8.dp))
-                        OutlinedButton(onClick = { exitVoiceMode() }) {
+                        OutlinedButton(shape = MaterialTheme.shapes.small, onClick = { exitVoiceMode() }) {
                             Icon(Icons.Filled.Keyboard, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Esci dalla modalità vocale")

@@ -75,6 +75,7 @@ import it.studio2.audio.WhisperModelStore
 import it.studio2.audio.WhisperModel
 import it.studio2.data.db.ProviderEntity
 import it.studio2.ui.AppViewModel
+import it.studio2.ui.components.ChoiceRow
 import it.studio2.ui.components.SelectionChip
 import it.studio2.ui.components.StudioCard
 
@@ -128,7 +129,7 @@ fun SettingsScreen(vm: AppViewModel) {
             // ── Aspetto ───────────────────────────────────────────────────
             item {
                 SettingsSection(icon = Icons.Filled.Palette, title = "Aspetto", subtitle = "Tema dell'app") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceRow {
                         SelectionChip("Chiaro", settings.theme == "light", onClick = { vm.saveTheme("light") })
                         SelectionChip("Scuro", settings.theme == "dark", onClick = { vm.saveTheme("dark") })
                         SelectionChip("Sistema", settings.theme == "system", onClick = { vm.saveTheme("system") })
@@ -191,7 +192,7 @@ fun SettingsScreen(vm: AppViewModel) {
                             color = LocalStudioColors.current.textMid,
                         )
                         Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChoiceRow {
                             SelectionChip(
                                 "Auto",
                                 settings.groqSttModel == GroqStt.MODEL_AUTO,
@@ -252,7 +253,7 @@ fun SettingsScreen(vm: AppViewModel) {
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceRow {
                         WhisperModel.entries.forEach { option ->
                             SelectionChip(
                                 option.label, model == option,
@@ -287,7 +288,7 @@ fun SettingsScreen(vm: AppViewModel) {
                                 )
                             }
                             Spacer(Modifier.height(6.dp))
-                            OutlinedButton(onClick = { vm.deleteWhisperModel(model) }) { Text("Elimina modello") }
+                            OutlinedButton(shape = MaterialTheme.shapes.small, onClick = { vm.deleteWhisperModel(model) }) { Text("Elimina modello") }
                         }
                         is WhisperModelStore.State.Downloading -> {
                             val total = if (s.total > 0) s.total else 1L
@@ -298,7 +299,7 @@ fun SettingsScreen(vm: AppViewModel) {
                             )
                             Spacer(Modifier.height(6.dp))
                             LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
-                            OutlinedButton(onClick = { vm.cancelWhisperModelDownload(model) }) { Text("Annulla download") }
+                            OutlinedButton(shape = MaterialTheme.shapes.small, onClick = { vm.cancelWhisperModelDownload(model) }) { Text("Annulla download") }
                         }
                         is WhisperModelStore.State.Extracting -> {
                             Text("Estrazione ONNX…", color = LocalStudioColors.current.textHi)
@@ -312,7 +313,7 @@ fun SettingsScreen(vm: AppViewModel) {
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Spacer(Modifier.height(6.dp))
-                            Button(onClick = { vm.startWhisperModelDownload(model) }) { Text("Riprova download") }
+                            Button(shape = MaterialTheme.shapes.small, onClick = { vm.startWhisperModelDownload(model) }) { Text("Riprova download") }
                         }
                         WhisperModelStore.State.Idle -> {
                             Text(
@@ -435,6 +436,9 @@ fun SettingsScreen(vm: AppViewModel) {
                 }
             }
 
+            // ── Backup online / sincronizzazione ───────────────────────────
+            item { CloudBackupSection(vm) }
+
             item { Spacer(Modifier.height(24.dp)) }
         }
     }
@@ -442,7 +446,7 @@ fun SettingsScreen(vm: AppViewModel) {
 
 /** Card di sezione riutilizzabile con icona, titolo e contenuto. */
 @Composable
-private fun SettingsSection(
+internal fun SettingsSection(
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
@@ -665,7 +669,7 @@ private fun ProviderFormScreen(
                         "openai" to "OpenAI",
                         "custom" to "Custom",
                     ).forEach { (type, label) ->
-                        SelectionChip(label, false, { applyPreset(type) })
+                        OutlinedButton(onClick = { applyPreset(type) }, shape = MaterialTheme.shapes.small) { Text(label) }
                     }
                 }
             }

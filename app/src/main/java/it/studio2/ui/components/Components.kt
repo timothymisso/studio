@@ -7,6 +7,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +16,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.runtime.Composable
@@ -44,10 +50,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -185,67 +193,79 @@ fun EmptyState(
     }
 }
 
-/** Badge "chip" colorato per stati/difficoltà. */
+/** Etichetta di sola lettura per durate, punteggi e stati. */
 @Composable
-fun Pill(text: String, bg: Color, fg: Color = LocalStudioColors.current.textHi) {
-    Surface(shape = RoundedCornerShape(50), color = bg) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium,
-            color = fg,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
+fun Pill(
+    text: String,
+    bg: Color,
+    fg: Color = LocalStudioColors.current.textHi,
+    icon: ImageVector? = null,
+    iconDescription: String? = null,
+) {
+    val ink = lerp(fg, LocalStudioColors.current.textHi, 0.35f)
+    Surface(shape = RoundedCornerShape(7.dp), color = bg, contentColor = ink) {
+        Row(
+            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) Icon(icon, contentDescription = iconDescription, modifier = Modifier.size(14.dp))
+            Text(text, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
-/** Chip selezionabile riutilizzabile (PDF, capitoli, durata, preset, filtri). */
+/** Le scelte brevi restano raggiungibili anche con testo ingrandito. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ChoiceRow(content: @Composable () -> Unit) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) { content() }
+}
+
 @Composable
 fun SelectionChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    accent: Color = LocalStudioColors.current.primary,
 ) {
+    val colors = LocalStudioColors.current
+    // Compromesso tra la pillola enorme originale e il chip troppo piatto di Material 3.
+    val shape = RoundedCornerShape(16.dp)
     Surface(
         selected = selected,
         onClick = onClick,
-        shape = RoundedCornerShape(50),
-        color = if (selected) accent.copy(alpha = 0.16f) else LocalStudioColors.current.surfaceHi.copy(alpha = 0.6f),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            if (selected) accent.copy(alpha = 0.5f) else LocalStudioColors.current.line,
-        ),
-        // Touch target Android >= 48dp, anche se il chip è visivamente compatto.
-        modifier = modifier.defaultMinSize(minHeight = 48.dp),
+        shape = shape,
+        color = if (selected) colors.primary else colors.surface,
+        contentColor = if (selected) colors.onAccent else colors.textMid,
+        border = if (selected) null else BorderStroke(1.dp, colors.line),
+        modifier = modifier.widthIn(max = 280.dp).heightIn(min = 40.dp),
     ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) accent else LocalStudioColors.current.textMid,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-        )
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+        ) {
+            if (selected) Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
-/**
- * Badge di stato con icona (sostituisce le emoji ✅/❌ nei riepiloghi).
- * Il colore non è l'unico indicatore: l'icona trasmette lo stesso significato.
- */
 @Composable
 fun StatusBadge(text: String, icon: ImageVector, color: Color) {
-    Surface(shape = RoundedCornerShape(50), color = color.copy(alpha = 0.16f)) {
-        Row(
-            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(5.dp))
-            Text(text, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = color)
-        }
-    }
+    Pill(text, bg = color.copy(alpha = 0.16f), fg = color, icon = icon)
 }
 
 /**
@@ -297,7 +317,8 @@ fun CircleActionButton(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = CircleShape,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, contentColor.copy(alpha = if (enabled) 0.28f else 0.12f)),
         color = containerColor,
         contentColor = contentColor,
         modifier = modifier.size(size),

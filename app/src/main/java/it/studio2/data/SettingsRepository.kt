@@ -102,6 +102,35 @@ class SettingsRepository(private val db: AppDatabase) {
 
     suspend fun setTheme(v: String) = save("theme", v)
 
+    // ── Backup cloud / server sync ─────────────────────────────────────────
+
+    suspend fun getSyncServerUrl(): String = get("sync_server_url", "").trim().trimEnd('/')
+
+    suspend fun setSyncServerUrl(url: String) = save("sync_server_url", url.trim().trimEnd('/'))
+
+    suspend fun getSyncToken(): String = SecretCipher.decryptOrPlain(get("sync_token"))
+
+    suspend fun setSyncToken(token: String) {
+        val clean = token.trim()
+        save("sync_token", if (clean.isBlank()) "" else SecretCipher.encrypt(clean))
+    }
+
+    suspend fun getSyncLastAt(): String = get("sync_last_at", "")
+
+    suspend fun setSyncLastAt(at: String) = save("sync_last_at", at)
+
+    suspend fun getDriveTreeUri(): String = get("drive_tree_uri", "")
+
+    suspend fun setDriveTreeUri(uri: String) = save("drive_tree_uri", uri)
+
+    suspend fun getDriveFolderName(): String = get("drive_folder_name", "")
+
+    suspend fun setDriveFolderName(name: String) = save("drive_folder_name", name)
+
+    suspend fun getDriveLastAt(): String = get("drive_last_at", "")
+
+    suspend fun setDriveLastAt(at: String) = save("drive_last_at", at)
+
     // ── Providers ───────────────────────────────────────────────────────────
 
     suspend fun seedDefaultIfEmpty() {

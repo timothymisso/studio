@@ -447,6 +447,12 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 teacherPrompt = container.settings.getTeacherPrompt(),
                 vadThreshold = container.settings.getVadThreshold(),
                 theme = container.settings.getTheme(),
+                syncServerUrl = container.settings.getSyncServerUrl(),
+                syncToken = container.settings.getSyncToken(),
+                syncLastAt = container.settings.getSyncLastAt(),
+                driveFolderUri = container.settings.getDriveTreeUri(),
+                driveFolderName = container.settings.getDriveFolderName(),
+                driveLastAt = container.settings.getDriveLastAt(),
             )
         }
     }
@@ -674,20 +680,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                     val input = resolver.openInputStream(uri) ?: error("Impossibile leggere il file")
                     input.use { container.backup.import(it) }
                 }
-                container.pdfs.invalidateAll()
-                _selectedPdf.value = null
-                _sessions.value = emptyList()
-                _chapters.value = emptyList()
-                _resolvedConcepts.value = emptyList()
-                _flashcards.value = emptyList()
-                _recallResult.value = null
-                resetTeacher()
-                setTeacherPdf(null)
-                resetExamSim()
-                container.appScope.launch {
-                    container.pdfs.getAll().filter { it.status == "processing" }.forEach { container.pdfs.parsePdf(it) }
-                }
-                refreshSettings()
+                afterBackupRestored()
                 _message.value = "Backup importato"
             } catch (e: CancellationException) {
                 throw e
@@ -697,6 +690,124 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 _busy.value = false
             }
         }
+    }
+
+    // ── Backup cloud / sincronizzazione server ────────────────────────────
+
+    fun selectDriveFolder(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                container.cloud.setDriveFolder(uri)
+                refreshSettings()
+                _message.value = "Cartella Google Drive selezionata"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _message.value = "Cartella non selezionata: ${e.message}"
+            }
+        }
+    }
+
+    fun backupToDrive() {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val name = container.cloud.uploadToDrive()
+                refreshSettings()
+                _message.value = "Backup caricato su Google Drive: $name"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _message.value = "Backup Drive fallito: ${e.message}"
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun restoreFromDrive() {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val name = container.cloud.downloadFromDrive()
+                afterBackupRestored()
+                _message.value = "Ripristinato da Google Drive: $name"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _message.value = "Ripristino Drive fallito: ${e.message}"
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun saveSyncSettings(url: String, token: String) {
+        viewModelScope.launch {
+            try {
+                container.settings.setSyncServerUrl(url)
+                container.settings.setSyncToken(token)
+                refreshSettings()
+                _message.value = "Impostazioni server salvate"
+            } catch (e: SecretCipher.EncryptionException) {
+                _message.value = e.message
+            }
+        }
+    }
+
+    fun uploadToServer(url: String, token: String) {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                container.settings.setSyncServerUrl(url)
+                container.settings.setSyncToken(token)
+                container.cloud.uploadToServer()
+                refreshSettings()
+                _message.value = "Backup inviato al server"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _message.value = "Invio al server fallito: ${e.message}"
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun downloadFromServer(url: String, token: String) {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                container.settings.setSyncServerUrl(url)
+                container.settings.setSyncToken(token)
+                container.cloud.downloadFromServer()
+                afterBackupRestored()
+                _message.value = "Backup scaricato dal server"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _message.value = "Download dal server fallito: ${e.message}"
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    private fun afterBackupRestored() {
+        container.pdfs.invalidateAll()
+        _selectedPdf.value = null
+        _sessions.value = emptyList()
+        _chapters.value = emptyList()
+        _resolvedConcepts.value = emptyList()
+        _flashcards.value = emptyList()
+        _recallResult.value = null
+        resetTeacher()
+        setTeacherPdf(null)
+        resetExamSim()
+        container.appScope.launch {
+            container.pdfs.getAll().filter { it.status == "processing" }.forEach { container.pdfs.parsePdf(it) }
+        }
+        refreshSettings()
     }
 
     // Carica settings + provider all'avvio (altrimenti lo STT non trova la chiave
@@ -720,4 +831,10 @@ data class SettingsUi(
     val teacherPrompt: String = "",
     val vadThreshold: Double = 120.0,
     val theme: String = "system",
+    val syncServerUrl: String = "",
+    val syncToken: String = "",
+    val syncLastAt: String = "",
+    val driveFolderUri: String = "",
+    val driveFolderName: String = "",
+    val driveLastAt: String = "",
 )

@@ -19,3 +19,10 @@ keystore.properties
 studio2-backup*.json
 .DS_Store
 Thumbs.db
+
+# Token locale del server di sync
+server/.env
+
+# Python cache del server di sync
+__pycache__/
+*.pyc

@@ -35,7 +35,7 @@ fun PagePicker(cells: List<StudyRepository.HeatmapCell>, selected: Int?, onPage:
                         label = { Text("Pagina da 1 a " + cells.size) }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         isError = number.isNotEmpty() && page == null, modifier = Modifier.weight(1f))
-                    Button(enabled = page != null, onClick = {
+                    Button(shape = MaterialTheme.shapes.small, enabled = page != null, onClick = {
                         focus.clearFocus()
                         if (page != null && page != selected) onPage(page)
                     }) { Text("Vai") }
